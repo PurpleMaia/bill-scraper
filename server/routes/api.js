@@ -7,7 +7,95 @@ import { db } from '../../db/kysely/client.js';
 import { sendAlertEmail } from '../services/notifications/cron-alerts.js';
 import { listFixtures } from '../tests/__fixtures__/classifier/index.js';
 import { seedBefore, injectAfter, injectDeadlineWarning, resetHarness } from '../services/classifierTestService.js';
+import {
+  getSessionFromCookieHeader,
+  buildSessionCookieAttributes,
+  buildClearSessionCookie,
+  evaluateAccess,
+  SESSION_COOKIE,
+} from '../services/auth/sessionAuth.js';
+import { fetchSession, loginWithCredentials, logoutUpstream } from '../services/auth/authBroker.js';
 const router = Router();
+
+// Issue a Secure cookie only when the request actually arrived over HTTPS (directly or via
+// a TLS-terminating proxy). This keeps login working over http://localhost in dev while
+// always setting Secure in production behind the Dokku proxy.
+function isSecureRequest(req) {
+  return req.secure || (req.headers['x-forwarded-proto'] || '').split(',')[0].trim() === 'https';
+}
+
+// --- UI-gate auth (brokered against sibling dev-bill-tracker app; shared DB) ---
+
+// GET /api/auth/session - who-am-I check for the frontend gate.
+// Relays dev-bill-tracker's session, then applies this app's email-domain access rule.
+router.get('/auth/session', async (req, res) => {
+  try {
+    const token = getSessionFromCookieHeader(req.headers.cookie);
+    if (!token) return res.json({ user: null, allowed: false, reason: 'not_authenticated' });
+
+    const payload = await fetchSession(token);
+    const access = evaluateAccess(payload);
+    res.json({
+      user: access.allowed ? access.user : null,
+      memberships: payload.memberships || [],
+      allowed: access.allowed,
+      reason: access.reason,
+    });
+  } catch (error) {
+    console.error('Error in auth/session endpoint:', error);
+    res.status(502).json({ user: null, allowed: false, error: 'Auth provider unavailable' });
+  }
+});
+
+// POST /api/auth/login - credentials login brokered to dev-bill-tracker.
+// On success, re-issues the session as this app's own same-origin cookie, but only
+// if the account passes the email-domain gate.
+router.post('/auth/login', async (req, res) => {
+  try {
+    // dev-bill-tracker accepts email OR username as `authString`; the frontend sends `email`.
+    const { email, authString, password } = req.body || {};
+    const identifier = authString || email;
+    if (!identifier || !password) {
+      return res.status(400).json({ error: 'Email/username and password are required' });
+    }
+
+    const result = await loginWithCredentials(identifier, password);
+    if (!result.ok) {
+      const message =
+        result.status === 429
+          ? (result.body?.error || 'Too many login attempts. Please try again later.')
+          : (result.body?.error || 'Invalid email or password');
+      return res.status(result.status === 429 ? 429 : 401).json({ error: message });
+    }
+
+    // Confirm the logged-in account is allowed before issuing our cookie.
+    const payload = await fetchSession(result.sessionToken);
+    const access = evaluateAccess(payload);
+    if (!access.allowed) {
+      await logoutUpstream(result.sessionToken);
+      return res.status(403).json({ error: 'This account is not authorized for the bill tracker.' });
+    }
+
+    const attrs = buildSessionCookieAttributes({ secure: isSecureRequest(req) });
+    res.setHeader('Set-Cookie', `${SESSION_COOKIE}=${result.sessionToken}; ${attrs}`);
+    res.json({ user: access.user, allowed: true });
+  } catch (error) {
+    console.error('Error in auth/login endpoint:', error);
+    res.status(502).json({ error: 'Auth provider unavailable' });
+  }
+});
+
+// POST /api/auth/logout - clear our session cookie (and best-effort upstream logout).
+router.post('/auth/logout', async (req, res) => {
+  try {
+    const token = getSessionFromCookieHeader(req.headers.cookie);
+    await logoutUpstream(token);
+  } catch (error) {
+    console.error('Error during upstream logout (ignored):', error);
+  }
+  res.setHeader('Set-Cookie', buildClearSessionCookie({ secure: isSecureRequest(req) }));
+  res.json({ ok: true });
+});
 
 // GET /api/scrape-bills - Start scraping process
 router.get('/scrape-bills', async (req, res) => {
