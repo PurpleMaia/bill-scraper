@@ -57,10 +57,65 @@ the dev server does not fire the cron; run `npm run cron:scrape` manually to tes
 
 ---
 
-## 3. Quick pre-deploy checklist (per app)
+## 3. Postgres server: idle-session timeout (one-time, per database)
+
+**Symptom if skipped:** scrapes fail with `sorry, too many clients already` (SQLSTATE `53300`).
+
+The Postgres server allows 100 connections (`max_connections`), shared by the app, the cron and
+anyone connected with a GUI client (DBeaver etc.). External clients reach Postgres through dokku's
+docker-proxy, which keeps the server-side socket open after the real client has gone away. So
+every closed DBeaver window or killed script leaves a dead **idle** session that Postgres never
+reaps, and they pile up until the cap is full. The sandbox DB hit 99/100 this way twice (2026-07,
+2026-11). The app itself doesn't leak: its pool closes idle connections after 10s.
+
+**Fix:** have Postgres end idle sessions itself. Run once as the `postgres` superuser on **each**
+database (sandbox `civtrack_dev` was done 2026-11-03; **production still needs it**):
+
+```sql
+ALTER DATABASE <prod_db_name> SET idle_session_timeout = '2h';
+```
+
+This applies to new sessions only, so clear any existing zombies once (see below). Verify:
+
+```sql
+SELECT name, setting, source FROM pg_settings WHERE name = 'idle_session_timeout';
+-- expect setting = 7200000 (ms), source = database
+```
+
+**Safety nets in code** (`db/kysely/connection-health.js`), which don't replace the timeout:
+
+- `connectWithRetry`: every pool checkout retries with exponential backoff (1s → 30s cap,
+  6 retries) on `53300`/`57P03`, so a brief spike at the cap doesn't fail a query.
+- `reapIdleConnections`: runs at the start of `npm run cron:scrape` and `npm run scrape:recover`.
+  It terminates sessions on the current DB that have been idle for >2h. It can't help when the
+  server is *already* at 100/100, because it needs a connection slot to run. That's why the
+  server-side timeout is the real fix.
+
+**Diagnose / manual purge:**
+
+```sql
+-- Who holds the slots?
+SELECT datname, state, application_name, count(*), min(state_change) AS oldest
+FROM pg_stat_activity WHERE backend_type = 'client backend'
+GROUP BY 1, 2, 3 ORDER BY 4 DESC;
+
+-- Purge sessions idle > 2h on this DB (same as reapIdleConnections)
+SELECT count(*) FILTER (WHERE pg_terminate_backend(pid))
+FROM pg_stat_activity
+WHERE datname = current_database() AND pid <> pg_backend_pid()
+  AND backend_type = 'client backend' AND state LIKE 'idle%'
+  AND state_change < now() - interval '2 hours';
+```
+
+Do **not** reach for PgBouncer for this. It solves concurrent demand, not leaked idle sessions.
+
+---
+
+## 4. Quick pre-deploy checklist (per app)
 
 - [ ] `DATABASE_URL` set to *this env's* database (not shared across envs)
 - [ ] `RESEND_API_KEY` set; `ALERT_EMAIL` / `ALERT_FROM` point at the right (prod-appropriate) addresses
 - [ ] `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `VLLM` set (food classifier)
 - [ ] `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` set (needed at build time)
 - [ ] `APP_URL` overridden on sandbox so email links don't point at prod
+- [ ] `idle_session_timeout = '2h'` set on *this env's* database (§3); otherwise dead sessions fill the 100-connection cap

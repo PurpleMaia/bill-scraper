@@ -28,6 +28,8 @@ import { startScraping } from './server/services/scrapingService.js';
 import { scrapeBills, fetchListHtmlViaAxios } from './server/services/scraping/all-bills.js';
 import { getRandomUserAgent, MAIN_LIST_TIMEOUT, INDIVIDUAL_TIMEOUT } from './server/services/scraping/config.js';
 import { sendAlertEmail } from './server/services/notifications/cron-alerts.js';
+import { db } from './db/kysely/client.js';
+import { reapIdleConnections } from './db/kysely/connection-health.js';
 import { sendStatusChangeNotifications } from './server/services/notificationService.js';
 import { checkApproachingDeadlines, sendDeadlineWarnings } from './server/services/notifications/deadline-warnings.js';
 
@@ -177,6 +179,16 @@ async function dryRun() {
 }
 
 async function cronScrape() {
+  // Free connection slots held by leaked/dead clients (e.g. closed DBeaver
+  // windows) before the scrape opens its own; a full server cap surfaces
+  // as "too many clients". Never fails the scrape.
+  try {
+    const reaped = await reapIdleConnections(db);
+    if (reaped) console.log(`[DB] Reaped ${reaped} idle connection(s) older than 2h`);
+  } catch (reapErr) {
+    console.warn('[DB] Idle-connection reap failed:', reapErr?.message || reapErr);
+  }
+
   const currentYear = new Date().getFullYear();
   console.log(`Starting recovery cron, scraping for year ${currentYear}...`);
 

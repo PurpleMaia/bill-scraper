@@ -2,6 +2,7 @@ import dotenv from 'dotenv';
 dotenv.config();
 import { Kysely, PostgresDialect } from 'kysely'
 import { Pool } from 'pg'
+import { connectWithRetry } from './connection-health.js'
 
 /** @typedef {import('../generated').DB} DB */
 
@@ -36,5 +37,12 @@ pool.on('connect', (client) => {
 
 /** @type {Kysely<DB>} */
 export const db = new Kysely({
-  dialect: new PostgresDialect({ pool }),
+  // Retry checkouts while the server is out of connection slots instead of
+  // failing the query on the first "too many clients".
+  dialect: new PostgresDialect({
+    pool: {
+      connect: () => connectWithRetry(() => pool.connect()),
+      end: () => pool.end(),
+    },
+  }),
 })
