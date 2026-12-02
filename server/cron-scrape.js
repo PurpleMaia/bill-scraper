@@ -3,11 +3,28 @@ import { startScraping } from './services/scrapingService.js';
 import { sendAlertEmail } from './services/notifications/cron-alerts.js';
 import { db } from '../db/kysely/client.js';
 import { reapIdleConnections } from '../db/kysely/connection-health.js';
+import { withRunLock, SCRAPE_LOCK } from '../db/kysely/run-lock.js';
 import { sendDailyDigest } from './services/notificationService.js';
 import { checkApproachingDeadlines, checkTestimonyDeadlines } from './services/notifications/deadline-warnings.js';
 import { fetchLivingNonSim, fetchLivingNonSimWithStatus } from './services/sim/simDeadlineFetchers.js';
 
+// Only one scrape pipeline may run at a time (this cron, its other daily slot,
+// or `npm run scrape:recover`). The lock is taken BEFORE the idle-connection
+// reap, so a run that loses the lock exits without touching anything.
 async function cronScrape() {
+    const { acquired } = await withRunLock(SCRAPE_LOCK, runPipeline);
+    if (!acquired) {
+      console.warn('[MAIN] Another scrape is already running; this run was skipped.');
+      await sendAlertEmail('Cron run skipped (scrape already running)', [
+        `A scheduled scrape at ${new Date().toISOString()} was skipped because another`,
+        'scrape (cron or scrape:recover) still holds the run lock.',
+        '',
+        'One overlap is harmless. If this repeats, a previous run may be stuck.',
+      ].join('\n'));
+    }
+}
+
+async function runPipeline() {
     // Free connection slots held by leaked/dead clients (e.g. closed DBeaver
     // windows) before the scrape opens its own; a full server cap surfaces
     // as "too many clients". Never fails the scrape.

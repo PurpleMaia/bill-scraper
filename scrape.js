@@ -30,6 +30,7 @@ import { getRandomUserAgent, MAIN_LIST_TIMEOUT, INDIVIDUAL_TIMEOUT } from './ser
 import { sendAlertEmail } from './server/services/notifications/cron-alerts.js';
 import { db } from './db/kysely/client.js';
 import { reapIdleConnections } from './db/kysely/connection-health.js';
+import { withRunLock, SCRAPE_LOCK } from './db/kysely/run-lock.js';
 import { sendStatusChangeNotifications } from './server/services/notificationService.js';
 import { checkApproachingDeadlines, sendDeadlineWarnings } from './server/services/notifications/deadline-warnings.js';
 
@@ -178,7 +179,16 @@ async function dryRun() {
   return ok;
 }
 
+// Shares the deployed cron's run lock, so a recovery run never overlaps the
+// cron (or another recovery run). Dry runs write nothing and skip the lock.
 async function cronScrape() {
+  const { acquired } = await withRunLock(SCRAPE_LOCK, runPipeline);
+  if (!acquired) {
+    console.warn('[MAIN] Another scrape (deployed cron or scrape:recover) is already running. Nothing was done; try again once it finishes.');
+  }
+}
+
+async function runPipeline() {
   // Free connection slots held by leaked/dead clients (e.g. closed DBeaver
   // windows) before the scrape opens its own; a full server cap surfaces
   // as "too many clients". Never fails the scrape.
