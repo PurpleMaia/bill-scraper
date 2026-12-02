@@ -17,10 +17,24 @@ const distPath = path.join(__dirname, '..', 'dist');
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 
+// CORS. The frontend is served same-origin by this server, so browser credentialed calls
+// (the auth cookie) need a specific allowed origin + Allow-Credentials — a wildcard origin
+// is rejected by browsers when credentials are included. APP_URL is this app's own origin.
+// NOTE: CORS only constrains browsers; it does not restrict server-to-server callers.
+const ALLOWED_ORIGIN = process.env.APP_URL || '';
 app.use((req, res, next) => {
-  res.header('Access-Control-Allow-Origin', '*');
+  const origin = req.headers.origin;
+  if (ALLOWED_ORIGIN && origin === ALLOWED_ORIGIN) {
+    res.header('Access-Control-Allow-Origin', origin);
+    res.header('Access-Control-Allow-Credentials', 'true');
+    res.header('Vary', 'Origin');
+  } else {
+    // Non-credentialed / other origins keep working as before.
+    res.header('Access-Control-Allow-Origin', '*');
+  }
   res.header('Access-Control-Allow-Headers', 'authorization, x-client-info, apikey, content-type');
   res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
   next();
 });
 

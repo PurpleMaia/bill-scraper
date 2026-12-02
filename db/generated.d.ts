@@ -58,6 +58,7 @@ export interface Bills {
   id: Generated<string>;
   introducer: string | null;
   nickname: string | null;
+  search_vector: Generated<string | null>;
   updated_at: Generated<Timestamp | null>;
   year: number | null;
 }
@@ -67,6 +68,57 @@ export interface BillTags {
   created_at: Generated<Timestamp>;
   id: Generated<string>;
   tag_id: string;
+}
+
+export interface BillVersions {
+  ai_summary: string | null;
+  bill_id: string;
+  created_at: Generated<Timestamp | null>;
+  html_link: string | null;
+  id: Generated<string>;
+  label: string;
+  original_text: string | null;
+  pdf_link: string | null;
+  summary_generated_at: Timestamp | null;
+  summary_prompt_version: string | null;
+  updated_at: Generated<Timestamp | null>;
+}
+
+export interface CommitteeChairs {
+  committee_id: string;
+  created_at: Generated<Timestamp | null>;
+  ended_at: Timestamp | null;
+  id: Generated<string>;
+  is_active: Generated<boolean>;
+  legislator_id: string;
+  role: string;
+  started_at: Generated<Timestamp>;
+  updated_at: Generated<Timestamp | null>;
+}
+
+export interface CommitteeReports {
+  ai_summary: string | null;
+  bill_id: string;
+  created_at: Generated<Timestamp | null>;
+  html_link: string | null;
+  id: Generated<string>;
+  label: string;
+  original_text: string | null;
+  pdf_link: string | null;
+  report_code: string | null;
+  summary_generated_at: Timestamp | null;
+  summary_prompt_version: string | null;
+  updated_at: Generated<Timestamp | null>;
+}
+
+export interface Committees {
+  acronym: string;
+  chamber: string | null;
+  created_at: Generated<Timestamp | null>;
+  id: Generated<string>;
+  is_active: Generated<boolean>;
+  name: string;
+  updated_at: Generated<Timestamp | null>;
 }
 
 export interface InviteTokens {
@@ -79,6 +131,24 @@ export interface InviteTokens {
   status: Generated<string>;
   tenant_id: string;
   token: string;
+}
+
+export interface Legislators {
+  area: string | null;
+  chamber: string | null;
+  created_at: Generated<Timestamp>;
+  district: number | null;
+  email: string | null;
+  first_name: string | null;
+  id: Generated<string>;
+  in_office: Generated<boolean>;
+  last_name: string | null;
+  member_id: string;
+  party: string | null;
+  phone: string | null;
+  room: string | null;
+  term_ended: Timestamp | null;
+  updated_at: Generated<Timestamp>;
 }
 
 export interface Members {
@@ -94,6 +164,22 @@ export interface OrgBills {
   bill_status: Generated<BillStatus>;
   tenant_id: string;
   updated_at: Generated<Timestamp | null>;
+}
+
+export interface OrgFollows {
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  tenant_id: string;
+  user_id: string;
+}
+
+export interface PasswordResetTokens {
+  created_at: Generated<Timestamp>;
+  expires_at: Timestamp;
+  id: Generated<string>;
+  token_hash: string;
+  used_at: Timestamp | null;
+  user_id: string;
 }
 
 export interface PendingProposals {
@@ -152,16 +238,32 @@ export interface Tags {
   created_at: Generated<Timestamp>;
   id: Generated<string>;
   name: string;
-  tenant_id: string | null;
+  tenant_id: string;
   updated_at: Generated<Timestamp>;
 }
 
 export interface Tenants {
   branding_config: Json | null;
   created_at: Generated<Timestamp | null>;
+  description: Generated<string>;
   id: Generated<string>;
   name: string;
+  public_board: Generated<boolean>;
   slug: string;
+}
+
+export interface Testimonies {
+  author_name: Generated<string>;
+  bill_id: string;
+  content_json: Generated<Json>;
+  created_at: Generated<Timestamp>;
+  id: Generated<string>;
+  organization: Generated<string>;
+  position: Generated<string>;
+  submitted_at: Generated<Timestamp | null>;
+  tenant_id: string | null;
+  updated_at: Generated<Timestamp>;
+  user_id: string;
 }
 
 export interface User {
@@ -198,13 +300,28 @@ export interface UserBills {
   user_id: string | null;
 }
 
+export interface UserPreferences {
+  ai_opt_in: Generated<boolean>;
+  created_at: Generated<Timestamp>;
+  kanban_detailed_view: Generated<boolean>;
+  updated_at: Generated<Timestamp>;
+  user_id: string;
+}
+
 export interface DB {
   auth_key: AuthKey;
   bill_tags: BillTags;
+  bill_versions: BillVersions;
   bills: Bills;
+  committee_chairs: CommitteeChairs;
+  committee_reports: CommitteeReports;
+  committees: Committees;
   invite_tokens: InviteTokens;
+  legislators: Legislators;
   members: Members;
   org_bills: OrgBills;
+  org_follows: OrgFollows;
+  password_reset_tokens: PasswordResetTokens;
   pending_proposals: PendingProposals;
   schema_migrations: SchemaMigrations;
   scraping_stats: ScrapingStats;
@@ -213,7 +330,9 @@ export interface DB {
   supervisor_users: SupervisorUsers;
   tags: Tags;
   tenants: Tenants;
+  testimonies: Testimonies;
   user: User;
   user_bill_preferences: UserBillPreferences;
   user_bills: UserBills;
+  user_preferences: UserPreferences;
 }
