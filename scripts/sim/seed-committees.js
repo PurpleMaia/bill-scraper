@@ -10,6 +10,8 @@
  *   node scripts/sim/seed-committees.js --remove    # tear down only the fakes
  *
  * ISOLATION / SAFETY
+ * - Seeding and --remove refuse to run on production (server/services/productionGuard.js);
+ *   --list is read-only and always allowed.
  * - These are SEPARATE rows from the real JHA/CPN committees. Real committees,
  *   legislators, and chairs are never read or modified.
  * - Fakes are tagged so removal only ever hits them:
@@ -23,6 +25,7 @@
  */
 
 import { db } from '../../db/kysely/client.js';
+import { assertNotProduction } from '../../server/services/productionGuard.js';
 
 const SIM_ACRONYM_PREFIX = 'SIM-';
 const SIM_MEMBER_PREFIX = 'SIM-';
@@ -106,6 +109,7 @@ async function linkChair(committeeId, legislatorId) {
  * @returns {Promise<Array<{committee: string, chair: string, email: string}>>}
  */
 export async function seedSimCommittees() {
+  assertNotProduction('scripts/sim/seed-committees.js');
   const out = [];
   for (const c of SIM_COMMITTEES) {
     const committeeId = await upsertCommittee(c);
@@ -138,6 +142,7 @@ async function list() {
 
 /** Remove ONLY the SIM- prefixed fakes: chairs, then legislators, then committees. */
 async function remove() {
+  assertNotProduction('scripts/sim/seed-committees.js --remove');
   const committees = await db.selectFrom('committees').select('id').where('acronym', 'like', `${SIM_ACRONYM_PREFIX}%`).execute();
   const legislators = await db.selectFrom('legislators').select('id').where('member_id', 'like', `${SIM_MEMBER_PREFIX}%`).execute();
   const cIds = committees.map((r) => r.id);

@@ -1,8 +1,9 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { fetchSession, loginWithCredentials } from '../services/auth/authBroker.js';
+import { billTrackerApiBase, fetchSession, loginWithCredentials } from '../services/auth/authBroker.js';
 
 const realFetch = globalThis.fetch;
+const realApiUrl = process.env.BILL_TRACKER_API_URL;
 
 function mockFetch(handler) {
   globalThis.fetch = async (url, opts) => handler(String(url), opts || {});
@@ -10,6 +11,31 @@ function mockFetch(handler) {
 
 afterEach(() => {
   globalThis.fetch = realFetch;
+  if (realApiUrl === undefined) delete process.env.BILL_TRACKER_API_URL;
+  else process.env.BILL_TRACKER_API_URL = realApiUrl;
+});
+
+test('billTrackerApiBase reads BILL_TRACKER_API_URL and strips trailing slashes', () => {
+  process.env.BILL_TRACKER_API_URL = 'https://tracker.example.org/api/';
+  assert.equal(billTrackerApiBase(), 'https://tracker.example.org/api');
+});
+
+test('billTrackerApiBase falls back to the dev tracker when the variable is unset or blank', () => {
+  delete process.env.BILL_TRACKER_API_URL;
+  assert.equal(billTrackerApiBase(), 'https://dev-bill-tracker.purplemaia.org/api');
+  process.env.BILL_TRACKER_API_URL = '  ';
+  assert.equal(billTrackerApiBase(), 'https://dev-bill-tracker.purplemaia.org/api');
+});
+
+test('loginWithCredentials posts to the configured sign-in URL', async () => {
+  process.env.BILL_TRACKER_API_URL = 'https://tracker.example.org/api';
+  let calledUrl = null;
+  mockFetch((url) => {
+    calledUrl = url;
+    return jsonResponse(200, { ok: true }, ['session=newtok; Path=/; HttpOnly; Secure']);
+  });
+  await loginWithCredentials('a@purplemaia.org', 'pw');
+  assert.equal(calledUrl, 'https://tracker.example.org/api/auth/login');
 });
 
 function jsonResponse(status, body, setCookie) {

@@ -21,6 +21,8 @@
  *   node scripts/seed-e2e-notifications.js --seed     # do the seeding (mutates dev DB + JSON)
  *   node scripts/seed-e2e-notifications.js --revert    # FULLY undo --seed (DB rows + JSON)
  *
+ * --seed and --revert refuse to run on production (server/services/productionGuard.js).
+ *
  * --seed records everything it changes to scripts/.seed-e2e-snapshot.json:
  *   - original current_status_string / bill_status / dead of each mutated real bill
  *   - the user_bills assignments it created
@@ -34,6 +36,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { db } from '../db/kysely/client.js';
 import { scrapeBills } from '../server/services/scraping/all-bills.js';
+import { assertNotProduction } from '../server/services/productionGuard.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -83,6 +86,7 @@ async function check() {
 // ── --seed ─────────────────────────────────────────────────────────────────
 
 async function seed() {
+  assertNotProduction('scripts/seed-e2e-notifications.js --seed');
   if (fs.existsSync(SNAPSHOT_PATH)) {
     throw new Error(`A seed snapshot already exists (${path.basename(SNAPSHOT_PATH)}). Run --revert before re-seeding.`);
   }
@@ -228,6 +232,7 @@ function patchDeadlines() {
 }
 
 async function revert() {
+  assertNotProduction('scripts/seed-e2e-notifications.js --revert');
   // 1. Restore the deadlines JSON.
   if (fs.existsSync(BACKUP_PATH)) {
     fs.copyFileSync(BACKUP_PATH, DEADLINES_PATH);

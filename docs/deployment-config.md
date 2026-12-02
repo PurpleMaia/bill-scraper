@@ -27,8 +27,15 @@ separately, on the production app.
 | `VITE_SUPABASE_URL` | Required (frontend build) | SPA | Baked in at **build** time (Vite). Must be present when the build runs. Different per env. |
 | `VITE_SUPABASE_ANON_KEY` | Required (frontend build) | SPA | Baked in at build time. Different per env. |
 | `APP_URL` | Optional | `bill-updates-digest.js` | Base URL used in email links. Defaults to `https://foodplus.purplemaia.org`. **Sandbox should override to the sandbox URL** so links don't point at prod. |
+| `BILL_TRACKER_API_URL` | **Required on prod** | `server/services/auth/authBroker.js` | Base URL of the bill-tracker API that sign-in, session checks and logout are brokered to (no trailing `/auth`). Defaults to `https://dev-bill-tracker.purplemaia.org/api`, which is right for the sandbox only. **Prod must set it to the production bill-tracker's `/api` URL**, or prod sign-in validates against the dev tracker. |
 | `PORT` | Optional | `server/index.js` | Defaults to 3000. Dokku sets this automatically; usually leave unset. |
 | `DB_POOL_MAX` | Optional | `db/kysely/client.js` | Max Postgres pool connections. Defaults to 10. |
+
+The sim reset/seed scripts (`scripts/sim/reset.js`, `seed.js`, `seed-committees.js`) and
+`scripts/seed-e2e-notifications.js` refuse to run when `NODE_ENV=production`
+(`server/services/productionGuard.js`). The deployed apps run with that set, so those scripts
+only run from a local checkout. The guard cannot see which database `DATABASE_URL` points at —
+never run them locally with `.env` aimed at the production DB.
 
 ### Set them:
 
@@ -118,4 +125,5 @@ Do **not** reach for PgBouncer for this. It solves concurrent demand, not leaked
 - [ ] `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `VLLM` set (food classifier)
 - [ ] `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` set (needed at build time)
 - [ ] `APP_URL` overridden on sandbox so email links don't point at prod
+- [ ] `BILL_TRACKER_API_URL` set on prod to the production bill-tracker API (sandbox can use the default)
 - [ ] `idle_session_timeout = '2h'` set on *this env's* database (§3); otherwise dead sessions fill the 100-connection cap
