@@ -31,6 +31,7 @@ import { sendAlertEmail } from './server/services/notifications/cron-alerts.js';
 import { db } from './db/kysely/client.js';
 import { reapIdleConnections } from './db/kysely/connection-health.js';
 import { withRunLock, SCRAPE_LOCK } from './db/kysely/run-lock.js';
+import { scrapeEachChamber, summarizeChambers } from './server/services/scraping/chambers.js';
 import { sendStatusChangeNotifications } from './server/services/notificationService.js';
 import { checkApproachingDeadlines, sendDeadlineWarnings } from './server/services/notifications/deadline-warnings.js';
 
@@ -205,34 +206,13 @@ async function runPipeline() {
   const houseURL = `https://data.capitol.hawaii.gov/advreports/advreport.aspx?year=${currentYear}&report=deadline&active=true&rpt_type=&measuretype=hb&title=House%20Bills%20with%20Action%20Taken%20in%20${currentYear}%20Only`;
   const senateURL = `https://data.capitol.hawaii.gov/advreports/advreport.aspx?year=${currentYear}&report=deadline&active=true&rpt_type=&measuretype=sb&title=Senate%20Bills%20with%20Action%20Taken%20in%20${currentYear}%20Only`;
 
-  const errors = [];
-
-  // Scrape House bills (data URL first, Playwright fallback)
-  const houseResult = await scrapeChamber('House', houseURL);
-  console.log(`[MAIN] Finished scraping House bills in ${houseResult.durationMin} minutes.`);
-
-  if (!houseResult.totalBills) {
-    errors.push(`House bills: 0 bills scraped from ${houseURL}`);
-  }
-
-  // Scrape Senate bills (data URL first, Playwright fallback)
-  const senateResult = await scrapeChamber('Senate', senateURL);
-  console.log(`[MAIN] Finished scraping Senate bills in ${senateResult.durationMin} minutes.`);
-
-  if (!senateResult.totalBills) {
-    errors.push(`Senate bills: 0 bills scraped from ${senateURL}`);
-  }
-
-  // Collect all individual failures across both chambers
-  const allIndividualFailures = [];
-  for (const [label, result] of [['House', houseResult], ['Senate', senateResult]]) {
-    if (result?.individualFailCount > 0) {
-      errors.push(`${label}: ${result.individualFailCount}/${result.totalIndividual} individual bill scrapes failed`);
-      for (const f of (result.individualFailures || [])) {
-        allIndividualFailures.push({ ...f, chamber: label });
-      }
-    }
-  }
+  // Each chamber is isolated (data URL first, Playwright fallback): if both
+  // fetchers fail for one chamber, the other chamber and the emails still run.
+  const outcomes = await scrapeEachChamber(
+    [{ label: 'House', url: houseURL }, { label: 'Senate', url: senateURL }],
+    scrapeChamber,
+  );
+  const { errors, individualFailures, statusChanges, billCounts, allFailed } = summarizeChambers(outcomes);
 
   // Send cron job alert email if there were any errors or individual failures
   if (errors.length > 0) {
@@ -242,28 +222,28 @@ async function runPipeline() {
       ...errors.map(e => `- ${e}`),
       '',
       `Year: ${currentYear}`,
-      `House bills scraped: ${houseResult.totalBills ?? 0}`,
-      `Senate bills scraped: ${senateResult.totalBills ?? 0}`,
+      `House bills scraped: ${billCounts.House}`,
+      `Senate bills scraped: ${billCounts.Senate}`,
     ];
 
-    if (allIndividualFailures.length > 0) {
+    if (individualFailures.length > 0) {
       body.push('', '--- Individual Bill Failures ---', '');
-      for (const f of allIndividualFailures) {
+      for (const f of individualFailures) {
         body.push(`  [${f.chamber}] Bill ID ${f.billId}: ${f.reason}`);
       }
     }
 
-    await sendAlertEmail('Scraping completed with failures (recovery cron)', body.join('\n'));
+    await sendAlertEmail(
+      allFailed ? 'Scraping FAILED for both chambers (recovery cron)' : 'Scraping completed with failures (recovery cron)',
+      body.join('\n'),
+    );
   }
 
   // Notify followers of any bill status / dead changes detected this run.
   // Merge changes collected across both chambers. Wrapped so a notification
   // failure never fails the scrape.
   try {
-    const allChanges = [
-      ...(houseResult?.statusChanges || []),
-      ...(senateResult?.statusChanges || []),
-    ];
+    const allChanges = statusChanges;
     const { usersNotified, changesSent } = await sendStatusChangeNotifications(allChanges);
     console.log(`[MAIN] Notifications: ${usersNotified} user(s), ${changesSent} change(s)`);
   } catch (notifyErr) {
