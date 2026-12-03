@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { withRunLock } from '../../db/kysely/run-lock.js';
+import { withRunLock, LockLostError } from '../../db/kysely/run-lock.js';
 
 const noop = () => {};
 
@@ -14,13 +14,24 @@ function fakeServer() {
     sessions: [],
     connect: async () => {
       const id = nextId++;
+      const handlers = {};
       const session = {
         id,
         queries: [],
         ended: false,
-        on: noop,
+        failQueries: false,
+        on: (event, fn) => { (handlers[event] ||= []).push(fn); },
+        emit: (event, arg) => (handlers[event] || []).forEach((fn) => fn(arg)),
+        // Simulate the server dropping this session: its locks are released.
+        drop: () => {
+          for (const [k, owner] of held) if (owner === id) held.delete(k);
+          session.failQueries = true;
+          session.emit('error', new Error('Connection terminated unexpectedly'));
+          session.emit('end');
+        },
         query: async (text, params = []) => {
           session.queries.push(text);
+          if (session.failQueries) throw new Error('Client has encountered a connection error');
           const key = params[0];
           if (/pg_try_advisory_lock/.test(text)) {
             if (held.has(key)) return { rows: [{ locked: false }] };
@@ -35,6 +46,7 @@ function fakeServer() {
         },
         end: async () => {
           session.ended = true;
+          session.emit('end');
           for (const [k, owner] of held) if (owner === id) held.delete(k);
         },
       };
@@ -94,4 +106,42 @@ test('heartbeat keeps the lock session active during a long job', async () => {
   });
   const beats = server.sessions[0].queries.filter((q) => /SELECT 1/.test(q)).length;
   assert.ok(beats >= 2, `expected heartbeats, got ${beats}`);
+});
+
+// A job that never settles on its own — stands in for a scrape still running.
+const forever = () => new Promise(() => {});
+
+test('losing the lock connection mid-job rejects with LockLostError', async () => {
+  const server = fakeServer();
+  const run = withRunLock('daily-scrape', forever, { connect: server.connect, log: { warn: noop, log: noop } });
+  await new Promise((r) => setImmediate(r)); // let the lock be acquired
+  server.sessions[0].drop();
+  await assert.rejects(run, LockLostError);
+  // Postgres already released it, so another run could now start — which is
+  // exactly why the first run must stop rather than carry on.
+  assert.equal(server.held.size, 0);
+});
+
+test('a failed heartbeat rejects with LockLostError', async () => {
+  const server = fakeServer();
+  // The heartbeat timer is unref'd (it must never keep a process alive), so the
+  // job holds a live timer here the way a real in-flight scrape keeps the loop busy.
+  let busy;
+  const run = withRunLock('daily-scrape', () => new Promise(() => { busy = setInterval(noop, 1000); }), {
+    connect: server.connect, heartbeatMs: 5, log: { warn: noop, log: noop },
+  });
+  run.catch(noop).finally(() => clearInterval(busy));
+  await new Promise((r) => setImmediate(r));
+  server.sessions[0].failQueries = true; // connection silently dead; only the heartbeat notices
+  await assert.rejects(run, LockLostError);
+});
+
+test('closing the lock session after a normal finish is not reported as lost', async () => {
+  const server = fakeServer();
+  const warnings = [];
+  const out = await withRunLock('daily-scrape', async () => 'ok', {
+    connect: server.connect, log: { warn: (m) => warnings.push(m), log: noop },
+  });
+  assert.deepEqual(out, { acquired: true, result: 'ok' });
+  assert.deepEqual(warnings, []);
 });

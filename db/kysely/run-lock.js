@@ -31,7 +31,24 @@ async function defaultConnect() {
 }
 
 /**
+ * Thrown when the lock's session dies while the job is still running. Postgres
+ * has already released the lock at that point, so another run may start; the
+ * caller must stop this run (both entry points exit the process on rejection,
+ * which also halts the in-flight job — a running promise can't be cancelled).
+ */
+export class LockLostError extends Error {
+  constructor(name, cause) {
+    super(`Lost the "${name}" run lock mid-run (${cause?.message || cause || 'connection closed'}); stopping so runs can't overlap.`)
+    this.name = 'LockLostError'
+    this.cause = cause
+  }
+}
+
+/**
  * Runs `job` only if no other process holds the advisory lock `name`.
+ *
+ * Rejects with LockLostError if the lock connection errors, closes, or fails a
+ * heartbeat while `job` is running.
  *
  * @template T
  * @param {string} name lock name (hashed to the advisory lock key)
@@ -44,8 +61,23 @@ export async function withRunLock(name, job, {
   log = console,
 } = {}) {
   const client = await connect()
-  // A socket error on an unlistened Client crashes the process.
-  client.on('error', (err) => log.warn?.(`[LOCK] connection error (lock "${name}" may be lost):`, err?.message || err))
+
+  // Settles (rejects) the first time the session is lost while we hold the lock.
+  let holding = false
+  let markLost
+  const lockLost = new Promise((_, reject) => { markLost = reject })
+  lockLost.catch(() => {}) // only observed via the race below
+  const lose = (cause) => {
+    if (!holding) return
+    holding = false
+    log.warn?.(`[LOCK] Lost "${name}":`, cause?.message || cause || 'connection closed')
+    markLost(new LockLostError(name, cause))
+  }
+
+  // Listening also matters on its own: a socket error on an unlistened Client
+  // crashes the process.
+  client.on('error', (err) => lose(err))
+  client.on('end', () => lose(new Error('lock connection closed')))
 
   try {
     const { rows } = await client.query('SELECT pg_try_advisory_lock(hashtext($1)) AS locked', [name])
@@ -53,22 +85,25 @@ export async function withRunLock(name, job, {
       log.warn?.(`[LOCK] "${name}" is held by another run; skipping.`)
       return { acquired: false }
     }
+    holding = true
     log.log?.(`[LOCK] Acquired "${name}".`)
 
     const heartbeat = setInterval(() => {
-      client.query('SELECT 1').catch((err) => {
-        log.warn?.(`[LOCK] heartbeat failed (lock "${name}" may be lost):`, err?.message || err)
-      })
+      client.query('SELECT 1').catch((err) => lose(err))
     }, heartbeatMs)
     heartbeat.unref?.()
 
     try {
-      return { acquired: true, result: await job() }
+      return { acquired: true, result: await Promise.race([job(), lockLost]) }
     } finally {
       clearInterval(heartbeat)
-      await client.query('SELECT pg_advisory_unlock(hashtext($1))', [name]).catch(() => {
-        // Ending the session below releases it anyway.
-      })
+      const stillHolding = holding
+      holding = false // our own unlock/end below must not read as "lost"
+      if (stillHolding) {
+        await client.query('SELECT pg_advisory_unlock(hashtext($1))', [name]).catch(() => {
+          // Ending the session below releases it anyway.
+        })
+      }
     }
   } finally {
     await client.end().catch(() => {})
