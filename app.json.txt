@@ -2,7 +2,7 @@
     "cron": [
         {
             "command": "npm run cron:scrape",
-            "schedule": "0 1 * * *"
+            "schedule": "0 3 * * *"
         },
         {
             "command": "npm run cron:scrape",
