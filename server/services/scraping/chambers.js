@@ -10,17 +10,22 @@
  *
  * @param {Array<{label: string, url: string}>} chambers
  * @param {(label: string, url: string) => Promise<object>} scrape
+ * @param {{ signal?: AbortSignal }} [opts] run-lock signal; an abort stops the run
  * @returns {Promise<Array<{label: string, url: string, result: object|null, error: Error|null}>>}
  */
-export async function scrapeEachChamber(chambers, scrape, { log = console } = {}) {
+export async function scrapeEachChamber(chambers, scrape, { log = console, signal } = {}) {
   const outcomes = [];
   for (const { label, url } of chambers) {
+    signal?.throwIfAborted();
     try {
       log.log(`[MAIN] Scraping ${label} bills...`);
       const result = await scrape(label, url);
       log.log(`[MAIN] Finished scraping ${label} bills in ${result?.durationMin} minutes.`);
       outcomes.push({ label, url, result, error: null });
     } catch (error) {
+      // A lost run lock is not a chamber failure: stop the whole run so it
+      // can't keep writing alongside the run that now holds the lock.
+      if (signal?.aborted) throw signal.reason;
       log.error(`[MAIN] ${label} scrape failed; continuing with the remaining chambers:`, error);
       outcomes.push({ label, url, result: null, error });
     }

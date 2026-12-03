@@ -66,17 +66,17 @@ async function fetchListHtmlViaBrowser(url) {
  * Scrape one chamber. Try the real data-URL path first; only on failure fall back
  * to the Playwright/www fetcher. Returns the startScraping result.
  */
-async function scrapeChamber(label, url) {
+async function scrapeChamber(label, url, signal) {
   try {
     console.log(`[MAIN] Scraping ${label} bills via data URL...`);
     // Wrap the axios fetcher so it is NOT identical to the default — this
     // suppresses scrapeBills's "run the Playwright backup" alert email. We ARE
     // the backup: on failure we fall back to Playwright right here, so telling
     // ourselves to go run it would be a redundant email.
-    return await startScraping(url, { fetchListHtml: (u) => fetchListHtmlViaAxios(u), recordStats: false });
+    return await startScraping(url, { fetchListHtml: (u) => fetchListHtmlViaAxios(u), recordStats: false, signal });
   } catch (dataError) {
     console.warn(`[MAIN] ${label} data-URL scrape failed (${dataError.message}). Falling back to Playwright/www...`);
-    return await startScraping(url, { fetchListHtml: fetchListHtmlViaBrowser, recordStats: false });
+    return await startScraping(url, { fetchListHtml: fetchListHtmlViaBrowser, recordStats: false, signal });
   }
 }
 
@@ -189,7 +189,7 @@ async function cronScrape() {
   }
 }
 
-async function runPipeline() {
+async function runPipeline(signal) {
   // Free connection slots held by leaked/dead clients (e.g. closed DBeaver
   // windows) before the scrape opens its own; a full server cap surfaces
   // as "too many clients". Never fails the scrape.
@@ -210,7 +210,8 @@ async function runPipeline() {
   // fetchers fail for one chamber, the other chamber and the emails still run.
   const outcomes = await scrapeEachChamber(
     [{ label: 'House', url: houseURL }, { label: 'Senate', url: senateURL }],
-    scrapeChamber,
+    (label, url) => scrapeChamber(label, url, signal),
+    { signal },
   );
   const { errors, individualFailures, statusChanges, billCounts, allFailed, runStats } = summarizeChambers(outcomes);
 

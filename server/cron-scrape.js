@@ -17,10 +17,11 @@ async function cronScrape() {
     const { acquired, result } = await withRunLock(SCRAPE_LOCK, runPipeline);
     if (acquired) {
       // Heartbeat: success unless BOTH chambers came back empty (nothing was
-      // scraped). One failed chamber is still a completed run — its details
-      // go out in the alert email. A skipped run sends no ping; the run holding
-      // the lock pings when it finishes, so a stuck run shows up as missed pings.
-      await pingHeartbeat(result?.allFailed ? 'fail' : 'success');
+      // scraped) or the run's stats row couldn't be written. One failed chamber
+      // is still a completed run — its details go out in the alert email. A
+      // skipped run sends no ping; the run holding the lock pings when it
+      // finishes, so a stuck run shows up as missed pings.
+      await pingHeartbeat(result?.allFailed || result?.statsRecorded === false ? 'fail' : 'success');
     } else {
       console.warn('[MAIN] Another scrape is already running; this run was skipped.');
       await sendAlertEmail('Cron run skipped (scrape already running)', [
@@ -32,7 +33,7 @@ async function cronScrape() {
     }
 }
 
-async function runPipeline() {
+async function runPipeline(signal) {
     // Free connection slots held by leaked/dead clients (e.g. closed DBeaver
     // windows) before the scrape opens its own; a full server cap surfaces
     // as "too many clients". Never fails the scrape.
@@ -53,15 +54,27 @@ async function runPipeline() {
     // no longer skips the Senate scrape or the digest below.
     const outcomes = await scrapeEachChamber(
       [{ label: 'House', url: houseURL }, { label: 'Senate', url: senateURL }],
-      (_label, url) => startScraping(url, { recordStats: false }),
+      (_label, url) => startScraping(url, { recordStats: false, signal }),
+      { signal },
     );
     const { errors, individualFailures, statusChanges, billCounts, allFailed, runStats } = summarizeChambers(outcomes);
 
     // One aggregate scraping_stats row for the whole run (see summarizeChambers).
+    // A failed write isn't allowed to fail the run (the digest still goes out),
+    // but it must not read as healthy either: /api/cron-health would keep
+    // showing an older row, so the heartbeat reports failure below.
+    let statsRecorded = true;
     try {
       await updateScrapingStats(runStats.billsSaved, runStats.success, runStats.errorMessage);
     } catch (statsErr) {
+      statsRecorded = false;
       console.error('[STATS] Failed to record run stats:', statsErr?.message || statsErr);
+      await sendAlertEmail('Scrape run stats could not be recorded', [
+        `The scrape at ${new Date().toISOString()} finished, but its scraping_stats row could not be written.`,
+        '/api/cron-health will keep showing the previous run until this is fixed.',
+        '',
+        `Error: ${statsErr?.message || statsErr}`,
+      ].join('\n'));
     }
 
     // Send cron job alert email if there were any errors or individual failures
@@ -133,7 +146,7 @@ async function runPipeline() {
       ].join('\n'));
     }
 
-    return { allFailed };
+    return { allFailed, statsRecorded };
 }
 
 cronScrape().catch(async (error) => {

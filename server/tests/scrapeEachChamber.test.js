@@ -103,3 +103,18 @@ test('runStats: individual-page failures stay success=true but are noted (as bef
   assert.equal(s.runStats.success, true);
   assert.equal(s.runStats.errorMessage, 'House: 2/10 individual bill scrapes failed');
 });
+
+test('a lost run lock (aborted signal) stops the run instead of moving to the next chamber', async () => {
+  const ac = new AbortController();
+  const called = [];
+  const lost = new Error('Lost the run lock');
+  await assert.rejects(
+    scrapeEachChamber(CHAMBERS, async (label) => {
+      called.push(label);
+      ac.abort(lost);
+      ac.signal.throwIfAborted();
+    }, { log: quiet, signal: ac.signal }),
+    (err) => err === lost,
+  );
+  assert.deepEqual(called, ['House'], 'Senate must not start after the lock is lost');
+});

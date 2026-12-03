@@ -145,3 +145,19 @@ test('closing the lock session after a normal finish is not reported as lost', a
   assert.deepEqual(out, { acquired: true, result: 'ok' });
   assert.deepEqual(warnings, []);
 });
+
+test('the job gets an AbortSignal that fires when the lock is lost', async () => {
+  const server = fakeServer();
+  let signal;
+  const run = withRunLock('daily-scrape', (s) => { signal = s; return forever(); }, {
+    connect: server.connect, log: { warn: noop, log: noop },
+  });
+  await new Promise((r) => setImmediate(r));
+  assert.equal(signal.aborted, false);
+  server.sessions[0].drop();
+  await assert.rejects(run, LockLostError);
+  // In-process callers (the web route) can't exit to stop the job, so the job
+  // must see the abort and stop itself.
+  assert.equal(signal.aborted, true);
+  assert.ok(signal.reason instanceof LockLostError);
+});

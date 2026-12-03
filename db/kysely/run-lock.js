@@ -48,11 +48,12 @@ export class LockLostError extends Error {
  * Runs `job` only if no other process holds the advisory lock `name`.
  *
  * Rejects with LockLostError if the lock connection errors, closes, or fails a
- * heartbeat while `job` is running.
+ * heartbeat while `job` is running, and aborts the AbortSignal passed to `job`
+ * so the job can stop its own work (startScraping checks it between batches).
  *
  * @template T
  * @param {string} name lock name (hashed to the advisory lock key)
- * @param {() => Promise<T>} job
+ * @param {(signal: AbortSignal) => Promise<T>} job
  * @returns {Promise<{ acquired: true, result: T } | { acquired: false }>}
  */
 export async function withRunLock(name, job, {
@@ -67,11 +68,16 @@ export async function withRunLock(name, job, {
   let markLost
   const lockLost = new Promise((_, reject) => { markLost = reject })
   lockLost.catch(() => {}) // only observed via the race below
+  // Handed to the job so it can stop itself: rejecting the race can't halt a
+  // running promise, and in-process callers (the web route) can't exit to do it.
+  const abort = new AbortController()
   const lose = (cause) => {
     if (!holding) return
     holding = false
     log.warn?.(`[LOCK] Lost "${name}":`, cause?.message || cause || 'connection closed')
-    markLost(new LockLostError(name, cause))
+    const err = new LockLostError(name, cause)
+    abort.abort(err)
+    markLost(err)
   }
 
   // Listening also matters on its own: a socket error on an unlistened Client
@@ -94,7 +100,7 @@ export async function withRunLock(name, job, {
     heartbeat.unref?.()
 
     try {
-      return { acquired: true, result: await Promise.race([job(), lockLost]) }
+      return { acquired: true, result: await Promise.race([job(abort.signal), lockLost]) }
     } finally {
       clearInterval(heartbeat)
       const stillHolding = holding

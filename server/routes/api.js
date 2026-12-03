@@ -14,6 +14,7 @@ import {
   SESSION_COOKIE,
 } from '../services/auth/sessionAuth.js';
 import { fetchSession, loginWithCredentials, logoutUpstream, brokerLoopGuard } from '../services/auth/authBroker.js';
+import { withRunLock, SCRAPE_LOCK } from '../../db/kysely/run-lock.js';
 const router = Router();
 
 // Issue a Secure cookie only when the request actually arrived over HTTPS (directly or via
@@ -100,12 +101,21 @@ router.post('/auth/logout', async (req, res) => {
 });
 
 // GET /api/scrape-bills - Start scraping process
+// Shares the cron's run lock so a manual scrape can't overlap the cron or scrape:recover.
 router.get('/scrape-bills', async (req, res) => {
   try {
-    const result = await main();
-    res.json({ 
-      bills: result.bills, 
-      individualBillsData: result.individualBillsData 
+    const { acquired, result } = await withRunLock(SCRAPE_LOCK, (signal) => main({ signal }));
+    if (!acquired) {
+      return res.status(409).json({
+        error: 'scrape_in_progress',
+        details: 'Another scrape (the daily cron or scrape:recover) is already running. Try again once it finishes.',
+      });
+    }
+    // main() returns nothing today; optional chaining keeps the response from
+    // crashing (it threw "Cannot read properties of undefined" after every scrape).
+    res.json({
+      bills: result?.bills,
+      individualBillsData: result?.individualBillsData,
     });
   } catch (error) {
     console.error('Error in scrape-bills endpoint:', error);
