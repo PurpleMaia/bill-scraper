@@ -24,7 +24,7 @@
  * --seed and --revert refuse to run on production (server/services/productionGuard.js).
  *
  * --seed records everything it changes to scripts/.seed-e2e-snapshot.json:
- *   - original current_status_string / bill_status / dead of each mutated real bill
+ *   - original current_status_string / ai_status / bill_status / dead of each mutated real bill
  *   - the user_bills assignments it created
  *   - the demo bills it inserted
  * --revert reads that snapshot to restore mutated bills, delete created demo bills + the
@@ -98,7 +98,7 @@ async function seed() {
   const snapshot = {
     createdAt: new Date().toISOString(),
     targetEmail: TARGET_EMAIL,
-    bills: [],          // { id, original: { current_status_string, bill_status, dead } }
+    bills: [],          // { id, original: { current_status_string, ai_status, bill_status, dead } }
     createdBillIds: [], // demo bills we inserted (delete on revert)
     assignments: [],    // user_bills rows we created { user_id, bill_id }
   };
@@ -111,7 +111,7 @@ async function seed() {
   const liveUrls = liveBills.map(b => b.bill_url);
   const dbBills = await db
     .selectFrom('bills')
-    .select(['id', 'bill_number', 'bill_url', 'current_status_string', 'bill_status', 'committee_assignment', 'dead'])
+    .select(['id', 'bill_number', 'bill_url', 'current_status_string', 'ai_status', 'bill_status', 'committee_assignment', 'dead'])
     .where('bill_url', 'in', liveUrls)
     .where('dead', '=', false)
     .limit(2)
@@ -126,7 +126,7 @@ async function seed() {
     snapshot.bills.push({
       id: b.id,
       bill_number: b.bill_number,
-      original: { current_status_string: b.current_status_string, bill_status: b.bill_status, dead: b.dead },
+      original: { current_status_string: b.current_status_string, ai_status: b.ai_status, bill_status: b.bill_status, dead: b.dead },
     });
   }
 
@@ -138,13 +138,16 @@ async function seed() {
   await recordAssign(snapshot, userId, updateBill.id);
   console.log(`[SEED] CASE 1 (update): ${updateBill.bill_number} rewound + assigned.`);
 
-  // CASE 2 — DEAD: set dead=false and a deliberately EARLY bill_status (waiting2). Every real
+  // CASE 2 — DEAD: set dead=false and a deliberately EARLY stage (waiting2). Every real
   // 2026 deadline is already in the past, so checkAndUpdateDeadStatus (run during the scrape)
   // computes this early-stage bill as having missed a deadline → flips dead false→true →
   // dead-change digest. Also rewind current_status_string so there's a detectable change too.
+  // The stage goes into ai_status too: the scrape reclassifies from ai_status (the official
+  // floor) and re-derives bill_status from it, so rewinding bill_status alone would be undone.
   await db.updateTable('bills')
     .set({
       dead: false,
+      ai_status: 'waiting2',
       bill_status: 'waiting2',
       current_status_string: '[E2E SEED] stale — bill should be marked DEAD on next scrape',
     })
@@ -158,12 +161,14 @@ async function seed() {
   const demo7 = await upsertDemoBill(snapshot, 'e2e://deadline-7day', {
     bill_number: 'HB-E2E-7DAY',
     bill_title: 'RELATING TO A 7-DAY DEADLINE TEST',
+    ai_status: 'transmittedGovernor',
     bill_status: 'transmittedGovernor',
     committee_assignment: 'AGR, ECD, FIN',
   });
   const demo3 = await upsertDemoBill(snapshot, 'e2e://deadline-3day', {
     bill_number: 'SB-E2E-3DAY',
     bill_title: 'RELATING TO A 3-DAY DEADLINE TEST',
+    ai_status: 'conferencePassed',
     bill_status: 'conferencePassed',
     committee_assignment: 'FIN',
   });
@@ -199,14 +204,14 @@ async function recordAssign(snapshot, userId, billId) {
 async function upsertDemoBill(snapshot, url, values) {
   const existing = await db
     .selectFrom('bills')
-    .select(['id', 'current_status_string', 'bill_status', 'dead'])
+    .select(['id', 'current_status_string', 'ai_status', 'bill_status', 'dead'])
     .where('bill_url', '=', url)
     .executeTakeFirst();
   if (existing) {
     snapshot.bills.push({
       id: existing.id,
       bill_number: values.bill_number,
-      original: { current_status_string: existing.current_status_string, bill_status: existing.bill_status, dead: existing.dead },
+      original: { current_status_string: existing.current_status_string, ai_status: existing.ai_status, bill_status: existing.bill_status, dead: existing.dead },
     });
     await db.updateTable('bills').set({ ...values, dead: false, archived: false, updated_at: new Date() }).where('id', '=', existing.id).execute();
     return existing.id;
@@ -263,6 +268,8 @@ async function revert() {
     await db.updateTable('bills')
       .set({
         current_status_string: b.original.current_status_string,
+        // Snapshots taken before ai_status was recorded have no key: leave the column alone.
+        ...('ai_status' in b.original ? { ai_status: b.original.ai_status } : {}),
         bill_status: b.original.bill_status,
         dead: b.original.dead,
       })

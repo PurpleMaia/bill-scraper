@@ -220,7 +220,7 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
       // transaction with the bills row locked (writeAiStatusAndDerive). The scraper never writes
       // its classification straight into bill_status: that would overwrite org consensus on every
       // scrape. A bill no org tracks ends up with bill_status === ai_status, as before.
-      // Both happen BEFORE the dead check, which reads bills.bill_status.
+      // Both happen BEFORE the dead check, which reads the fresh ai_status.
       // Isolated try/catch: a classification failure must not fail the HTTP scrape.
       // Hoisted so the change record below can compare the fresh classification against
       // priorAiStatus. Null when we didn't reclassify this run (stage unchanged).
@@ -244,7 +244,7 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
       }
 
       // check if the bill is dead after saving updates + classifying (returns whether dead flipped).
-      // Runs AFTER the recompute so it reads the fresh public bill_status, not last run's value.
+      // Runs AFTER the classify so it reads the fresh ai_status, not last run's value.
       const deadResult = await checkAndUpdateDeadStatus(billID, billNumber, committeeAssignment, updates);
 
       // Record a notifiable change for end-of-run follower notifications. Detection keys on

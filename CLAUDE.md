@@ -90,8 +90,9 @@ deterministic classifier's ~100% on the labeled/real data.
   two must behave identically or the public status flips between scrapes and org moves; change
   both or neither. `server/tests/derivedStatus.test.js` checks the column order against the
   sibling repo when it is checked out.
-- The classifier's no-regression guard and follower notifications use the previous `ai_status`,
-  never `bill_status` (org moves aren't Capitol news, and must not leak into the floor).
+- The classifier's no-regression guard, follower notifications and dead-bill detection use
+  `ai_status`, never `bill_status` (org moves aren't Capitol news, and must not leak into the
+  floor). Deadline warnings use the public `bill_status`, the stage users see.
 - Before the split, `ai_status` was a stale `'unassigned'` placeholder;
   `scripts/backfill-ai-status.js [--year=N]` (dry run by default, `--apply` to write) fixes that
   once per session year. 2025 has been backfilled on sandbox.
