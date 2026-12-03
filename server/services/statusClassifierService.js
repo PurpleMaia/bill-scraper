@@ -21,7 +21,10 @@ import { classifyStatus } from './statusClassifier.js';
 async function fetchBillContext(billId) {
     try {
         const bill = await db.selectFrom('bills')
-            .select(['bill_number', 'committee_assignment', 'bill_status'])
+            // ai_status, NOT bill_status: the prior/guard status must be the scraper's own last
+            // classification. bill_status is the public status and may carry org consensus
+            // (derivedStatus.js); feeding it in would leak org moves into ai_status.
+            .select(['bill_number', 'committee_assignment', 'ai_status'])
             .where('id', '=', billId)
             .executeTakeFirst();
 
@@ -40,10 +43,10 @@ async function fetchBillContext(billId) {
 }
 
 /**
- * Classify a bill's current kanban status (bill_status enum) deterministically.
+ * Classify a bill's official kanban stage (the value stored in bills.ai_status) deterministically.
  * Reads the bill's status_updates, runs the pattern-table classifier (which folds in crossover /
  * committee-order / both-chambers context and enforces no-backward-regression against the bill's
- * current status), and returns the resulting enum.
+ * previous ai_status), and returns the resulting enum.
  * @param {string} billId
  * @returns {Promise<string|null>} a BillStatus id, or null on failure / no classification
  */
@@ -67,7 +70,7 @@ export async function classifyStatusWithDebug(billId) {
  * @property {string|null} context - human-readable summary of the status log the classifier saw
  * @property {string|null} rawOutput - the classifier's raw stage before the regression guard
  * @property {string|undefined} mapped - the mapped BillStatus id (same as rawOutput here)
- * @property {string|null} priorStatus - the bill's bill_status before this classification
+ * @property {string|null} priorStatus - the bill's ai_status before this classification
  * @property {boolean} guardApplied - true if forward-progression overrode the classified status
  * @property {string|null} finalStatus - the status after the guard (what gets written)
  * @property {string[]} unmatched - status lines that matched no rule (maintenance backlog)
@@ -93,7 +96,7 @@ async function classifyCore(billId) {
     if (!ctx) return { ...base, note: 'Failed to fetch bill status context' };
 
     const { bill, statusUpdates } = ctx;
-    base.priorStatus = bill?.bill_status ?? null;
+    base.priorStatus = bill?.ai_status ?? null;
 
     if (!statusUpdates || statusUpdates.length === 0) {
         return { ...base, finalStatus: null, note: 'No status_updates to classify' };
@@ -102,7 +105,7 @@ async function classifyCore(billId) {
     base.context = [
         `Bill: ${bill?.bill_number ?? '(unknown)'}`,
         bill?.committee_assignment ? `Committees: ${bill.committee_assignment}` : null,
-        `Current status: ${bill?.bill_status ?? 'unassigned'}`,
+        `Current status: ${bill?.ai_status ?? 'unassigned'}`,
         'Status log (newest first):',
         ...statusUpdates.map(u => `${u.chamber}\t${u.date}\t${u.statustext}`),
     ].filter(Boolean).join('\n');
@@ -123,7 +126,7 @@ async function classifyCore(billId) {
         billNumber: bill?.bill_number,
         committeeAssignment: bill?.committee_assignment,
         statusUpdates,
-        currentStatus: bill?.bill_status ?? null,
+        currentStatus: bill?.ai_status ?? null,
     });
     base.dead = guarded.dead;
 
