@@ -15,7 +15,21 @@ import {
 } from '../services/auth/sessionAuth.js';
 import { fetchSession, loginWithCredentials, logoutUpstream, brokerLoopGuard } from '../services/auth/authBroker.js';
 import { withRunLock, SCRAPE_LOCK } from '../../db/kysely/run-lock.js';
+import { createApiAuth } from '../services/auth/apiAuth.js';
+import { ScrapeSkipError, SKIP_STATUS } from '../services/scraping/page-checks.js';
 const router = Router();
+
+if (!process.env.SCRAPER_SECRET) {
+  console.error('[API AUTH] SCRAPER_SECRET is not set: server-to-server calls (bill-tracker) will be rejected');
+}
+
+// Every /api route needs auth except sign-in and /cron-health (see apiAuth.js).
+router.use(createApiAuth({
+  getSecret: () => process.env.SCRAPER_SECRET,
+  getSessionFromCookieHeader,
+  fetchSession,
+  evaluateAccess,
+}));
 
 // Issue a Secure cookie only when the request actually arrived over HTTPS (directly or via
 // a TLS-terminating proxy). This keeps login working over http://localhost in dev while
@@ -174,7 +188,12 @@ router.post('/scrape-individual', async (req, res) =>{
     const individualBill = await scrapeIndividual(classifier)
     res.json({ individualBill });
   }catch(error){
-    console.log('Error in scrape-individual endpoint:', error);
+    if (error instanceof ScrapeSkipError) {
+      console.warn('[scrape-individual] skipped:', error.code, error.message);
+      return res.status(SKIP_STATUS[error.code] ?? 422).json({ error: error.message, code: error.code });
+    }
+    console.error('Error in scrape-individual endpoint:', error);
+    res.status(500).json({ error: 'Scrape failed' });
   }
 })
 
