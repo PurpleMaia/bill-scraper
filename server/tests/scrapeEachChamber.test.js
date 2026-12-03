@@ -71,3 +71,35 @@ test('summarizeChambers on a clean run has no errors', () => {
   assert.deepEqual(s.billCounts, { House: 10, Senate: 12 });
   assert.equal(s.allFailed, false);
 });
+
+test('runStats: a failed chamber makes the whole run unsuccessful (House fails, Senate ok)', () => {
+  const s = summarizeChambers([
+    { label: 'House', url: 'h', result: null, error: new Error('HTTP 500') },
+    { label: 'Senate', url: 's', result: { totalBills: 12, individualFailCount: 0, statusChanges: [] }, error: null },
+  ]);
+  // One row per run, so /api/cron-health (latest row) can't show the Senate's
+  // success and hide the House failure.
+  assert.deepEqual(s.runStats, {
+    billsSaved: 12,
+    success: false,
+    errorMessage: 'House: scrape failed (HTTP 500)',
+  });
+});
+
+test('runStats: a clean run is successful with the combined bill count and no error', () => {
+  const ok = (n) => ({ totalBills: n, individualFailCount: 0, statusChanges: [] });
+  const s = summarizeChambers([
+    { label: 'House', url: 'h', result: ok(10), error: null },
+    { label: 'Senate', url: 's', result: ok(12), error: null },
+  ]);
+  assert.deepEqual(s.runStats, { billsSaved: 22, success: true, errorMessage: null });
+});
+
+test('runStats: individual-page failures stay success=true but are noted (as before)', () => {
+  const s = summarizeChambers([
+    { label: 'House', url: 'h', result: { totalBills: 10, individualFailCount: 2, totalIndividual: 10, individualFailures: [], statusChanges: [] }, error: null },
+    { label: 'Senate', url: 's', result: { totalBills: 5, individualFailCount: 0, statusChanges: [] }, error: null },
+  ]);
+  assert.equal(s.runStats.success, true);
+  assert.equal(s.runStats.errorMessage, 'House: 2/10 individual bill scrapes failed');
+});

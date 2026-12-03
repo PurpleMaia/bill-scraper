@@ -24,7 +24,7 @@
  */
 import axios from 'axios';
 import { chromium } from 'playwright';
-import { startScraping } from './server/services/scrapingService.js';
+import { startScraping, updateScrapingStats } from './server/services/scrapingService.js';
 import { scrapeBills, fetchListHtmlViaAxios } from './server/services/scraping/all-bills.js';
 import { getRandomUserAgent, MAIN_LIST_TIMEOUT, INDIVIDUAL_TIMEOUT } from './server/services/scraping/config.js';
 import { sendAlertEmail } from './server/services/notifications/cron-alerts.js';
@@ -73,10 +73,10 @@ async function scrapeChamber(label, url) {
     // suppresses scrapeBills's "run the Playwright backup" alert email. We ARE
     // the backup: on failure we fall back to Playwright right here, so telling
     // ourselves to go run it would be a redundant email.
-    return await startScraping(url, { fetchListHtml: (u) => fetchListHtmlViaAxios(u) });
+    return await startScraping(url, { fetchListHtml: (u) => fetchListHtmlViaAxios(u), recordStats: false });
   } catch (dataError) {
     console.warn(`[MAIN] ${label} data-URL scrape failed (${dataError.message}). Falling back to Playwright/www...`);
-    return await startScraping(url, { fetchListHtml: fetchListHtmlViaBrowser });
+    return await startScraping(url, { fetchListHtml: fetchListHtmlViaBrowser, recordStats: false });
   }
 }
 
@@ -212,7 +212,15 @@ async function runPipeline() {
     [{ label: 'House', url: houseURL }, { label: 'Senate', url: senateURL }],
     scrapeChamber,
   );
-  const { errors, individualFailures, statusChanges, billCounts, allFailed } = summarizeChambers(outcomes);
+  const { errors, individualFailures, statusChanges, billCounts, allFailed, runStats } = summarizeChambers(outcomes);
+
+  // One aggregate scraping_stats row for the whole run (see summarizeChambers).
+  // Also covers the data-URL attempt + Playwright fallback, which no longer each write a row.
+  try {
+    await updateScrapingStats(runStats.billsSaved, runStats.success, runStats.errorMessage);
+  } catch (statsErr) {
+    console.error('[STATS] Failed to record run stats:', statsErr?.message || statsErr);
+  }
 
   // Send cron job alert email if there were any errors or individual failures
   if (errors.length > 0) {

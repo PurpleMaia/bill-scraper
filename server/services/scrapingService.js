@@ -39,6 +39,9 @@ export async function main() {
  * @param {*} url 
  */
 export async function startScraping(url, options = {}) {
+  // recordStats:false lets a multi-chamber caller (cron-scrape.js, scrape.js)
+  // write one aggregate scraping_stats row per run instead of one per chamber.
+  const recordStats = options.recordStats !== false;
   let billCount = 0;
   let individualSuccessCount = 0;
   let individualFailCount = 0;
@@ -97,7 +100,7 @@ export async function startScraping(url, options = {}) {
     const statsMessage = `Scraped ${billCount} bills, ${individualSuccessCount}/${billIds.length} individual pages in ${durationSec}s` +
       (individualFailCount > 0 ? ` (${individualFailCount} individual failures)` : '');
     console.log(`[STATS] ${statsMessage}`);
-    await updateScrapingStats(billIds.length, true, individualFailCount > 0 ? `${individualFailCount} individual scrape failures` : null);
+    if (recordStats) await updateScrapingStats(billIds.length, true, individualFailCount > 0 ? `${individualFailCount} individual scrape failures` : null);
 
     // Return metadata and failure details for alerting
     return { totalBills: bills.length, individualFailCount, individualFailures, totalIndividual: billIds.length, statusChanges, durationMin };
@@ -105,7 +108,7 @@ export async function startScraping(url, options = {}) {
     console.error('Error during scraping:', error);
     const durationSec = ((Date.now() - startTime) / 1000).toFixed(1);
     const errorMessage = `${error instanceof Error ? error.message : 'Unknown error'} (after ${durationSec}s, ${billCount} bills found)`;
-    await updateScrapingStats(0, false, errorMessage);
+    if (recordStats) await updateScrapingStats(0, false, errorMessage);
     throw error;
   }
 }

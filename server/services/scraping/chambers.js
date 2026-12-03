@@ -57,5 +57,18 @@ export function summarizeChambers(outcomes) {
   }
 
   const allFailed = outcomes.every((o) => !o.result?.totalBills);
-  return { errors, individualFailures, statusChanges, billCounts, allFailed };
+
+  // The ONE scraping_stats row for this run. Callers pass recordStats:false to
+  // startScraping so chambers don't each write their own row: with per-chamber
+  // rows, a failed House followed by a good Senate left success=true as the
+  // newest row, and /api/cron-health (which reads the newest row) hid the failure.
+  // success=false when any chamber threw; individual-page failures and empty
+  // scrapes keep success=true but are noted, matching the old per-chamber rows.
+  const runStats = {
+    billsSaved: Object.values(billCounts).reduce((a, b) => a + b, 0),
+    success: outcomes.every((o) => !o.error),
+    errorMessage: errors.length ? errors.join('; ') : null,
+  };
+
+  return { errors, individualFailures, statusChanges, billCounts, allFailed, runStats };
 }

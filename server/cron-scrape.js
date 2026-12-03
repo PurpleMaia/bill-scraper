@@ -1,5 +1,5 @@
 /* Exclusive file function for cron job to call (same logic as main() in scrapingService.js) */
-import { startScraping } from './services/scrapingService.js';
+import { startScraping, updateScrapingStats } from './services/scrapingService.js';
 import { sendAlertEmail } from './services/notifications/cron-alerts.js';
 import { db } from '../db/kysely/client.js';
 import { reapIdleConnections } from '../db/kysely/connection-health.js';
@@ -53,9 +53,16 @@ async function runPipeline() {
     // no longer skips the Senate scrape or the digest below.
     const outcomes = await scrapeEachChamber(
       [{ label: 'House', url: houseURL }, { label: 'Senate', url: senateURL }],
-      (_label, url) => startScraping(url),
+      (_label, url) => startScraping(url, { recordStats: false }),
     );
-    const { errors, individualFailures, statusChanges, billCounts, allFailed } = summarizeChambers(outcomes);
+    const { errors, individualFailures, statusChanges, billCounts, allFailed, runStats } = summarizeChambers(outcomes);
+
+    // One aggregate scraping_stats row for the whole run (see summarizeChambers).
+    try {
+      await updateScrapingStats(runStats.billsSaved, runStats.success, runStats.errorMessage);
+    } catch (statsErr) {
+      console.error('[STATS] Failed to record run stats:', statsErr?.message || statsErr);
+    }
 
     // Send cron job alert email if there were any errors or individual failures
     if (errors.length > 0) {
