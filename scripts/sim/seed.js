@@ -6,6 +6,7 @@
  *   node scripts/sim/seed.js --day0     # leave bills blank (no status_updates at all)
  *
  * Bills are isolated by bill_url = test://sim-week/<SIM_ID>.
+ * Refuses to run on production (see server/services/productionGuard.js).
  *
  * By DEFAULT the seed populates ONLY each scenario's back-history status_updates
  * (the pre-window "introduced / referred / [hearing noticed]" lines) and classifies
@@ -23,6 +24,7 @@ import { buildBillLog } from '../../server/services/sim/simEngine.js';
 import { classifyStatusWithLLM } from '../../server/services/statusClassifierService.js';
 import { resolveSimUser, resolveSimUserByEmail, ensureFollow } from '../../server/services/sim/simUsers.js';
 import { seedSimCommittees } from './seed-committees.js';
+import { assertNotProduction } from '../../server/services/productionGuard.js';
 
 const force = process.argv.includes('--force');
 const day0Only = process.argv.includes('--day0');
@@ -35,6 +37,8 @@ const day0Only = process.argv.includes('--day0');
 const EXTRA_FOLLOWER_EMAILS = ['janine@purplemaia.org'];
 
 async function main() {
+  assertNotProduction('scripts/sim/seed.js');
+
   const urls = ROSTER.map((b) => sentinelUrl(b.simId));
   const existing = await db
     .selectFrom('bills')

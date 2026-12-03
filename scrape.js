@@ -24,12 +24,14 @@
  */
 import axios from 'axios';
 import { chromium } from 'playwright';
-import { startScraping } from './server/services/scrapingService.js';
+import { startScraping, updateScrapingStats } from './server/services/scrapingService.js';
 import { scrapeBills, fetchListHtmlViaAxios } from './server/services/scraping/all-bills.js';
 import { getRandomUserAgent, MAIN_LIST_TIMEOUT, INDIVIDUAL_TIMEOUT } from './server/services/scraping/config.js';
 import { sendAlertEmail } from './server/services/notifications/cron-alerts.js';
 import { db } from './db/kysely/client.js';
 import { reapIdleConnections } from './db/kysely/connection-health.js';
+import { withRunLock, SCRAPE_LOCK } from './db/kysely/run-lock.js';
+import { scrapeEachChamber, summarizeChambers } from './server/services/scraping/chambers.js';
 import { sendStatusChangeNotifications } from './server/services/notificationService.js';
 import { checkApproachingDeadlines, sendDeadlineWarnings } from './server/services/notifications/deadline-warnings.js';
 
@@ -64,17 +66,17 @@ async function fetchListHtmlViaBrowser(url) {
  * Scrape one chamber. Try the real data-URL path first; only on failure fall back
  * to the Playwright/www fetcher. Returns the startScraping result.
  */
-async function scrapeChamber(label, url) {
+async function scrapeChamber(label, url, signal) {
   try {
     console.log(`[MAIN] Scraping ${label} bills via data URL...`);
     // Wrap the axios fetcher so it is NOT identical to the default — this
     // suppresses scrapeBills's "run the Playwright backup" alert email. We ARE
     // the backup: on failure we fall back to Playwright right here, so telling
     // ourselves to go run it would be a redundant email.
-    return await startScraping(url, { fetchListHtml: (u) => fetchListHtmlViaAxios(u) });
+    return await startScraping(url, { fetchListHtml: (u) => fetchListHtmlViaAxios(u), recordStats: false, signal });
   } catch (dataError) {
     console.warn(`[MAIN] ${label} data-URL scrape failed (${dataError.message}). Falling back to Playwright/www...`);
-    return await startScraping(url, { fetchListHtml: fetchListHtmlViaBrowser });
+    return await startScraping(url, { fetchListHtml: fetchListHtmlViaBrowser, recordStats: false, signal });
   }
 }
 
@@ -178,7 +180,29 @@ async function dryRun() {
   return ok;
 }
 
+// Shares the deployed cron's run lock, so a recovery run never overlaps the
+// cron (or another recovery run). Dry runs write nothing and skip the lock.
+// Resolves to the process exit code: 1 when no chamber produced bills (same
+// rule as the cron's failed heartbeat) or the run's stats row couldn't be
+// written, so an operator running scrape:recover doesn't see a false success.
 async function cronScrape() {
+  const { acquired, result } = await withRunLock(SCRAPE_LOCK, runPipeline);
+  if (!acquired) {
+    console.warn('[MAIN] Another scrape (deployed cron or scrape:recover) is already running. Nothing was done; try again once it finishes.');
+    return 0;
+  }
+  if (result?.allFailed) {
+    console.error('[MAIN] Recovery run scraped 0 bills from both chambers. Exiting with status 1.');
+    return 1;
+  }
+  if (result?.statsRecorded === false) {
+    console.error('[MAIN] Recovery run finished, but its scraping_stats row was NOT recorded. Exiting with status 1.');
+    return 1;
+  }
+  return 0;
+}
+
+async function runPipeline(signal) {
   // Free connection slots held by leaked/dead clients (e.g. closed DBeaver
   // windows) before the scrape opens its own; a full server cap surfaces
   // as "too many clients". Never fails the scrape.
@@ -195,33 +219,31 @@ async function cronScrape() {
   const houseURL = `https://data.capitol.hawaii.gov/advreports/advreport.aspx?year=${currentYear}&report=deadline&active=true&rpt_type=&measuretype=hb&title=House%20Bills%20with%20Action%20Taken%20in%20${currentYear}%20Only`;
   const senateURL = `https://data.capitol.hawaii.gov/advreports/advreport.aspx?year=${currentYear}&report=deadline&active=true&rpt_type=&measuretype=sb&title=Senate%20Bills%20with%20Action%20Taken%20in%20${currentYear}%20Only`;
 
-  const errors = [];
+  // Each chamber is isolated (data URL first, Playwright fallback): if both
+  // fetchers fail for one chamber, the other chamber and the emails still run.
+  const outcomes = await scrapeEachChamber(
+    [{ label: 'House', url: houseURL }, { label: 'Senate', url: senateURL }],
+    (label, url) => scrapeChamber(label, url, signal),
+    { signal },
+  );
+  const { errors, individualFailures, statusChanges, billCounts, allFailed, runStats } = summarizeChambers(outcomes);
 
-  // Scrape House bills (data URL first, Playwright fallback)
-  const houseResult = await scrapeChamber('House', houseURL);
-  console.log(`[MAIN] Finished scraping House bills in ${houseResult.durationMin} minutes.`);
-
-  if (!houseResult.totalBills) {
-    errors.push(`House bills: 0 bills scraped from ${houseURL}`);
-  }
-
-  // Scrape Senate bills (data URL first, Playwright fallback)
-  const senateResult = await scrapeChamber('Senate', senateURL);
-  console.log(`[MAIN] Finished scraping Senate bills in ${senateResult.durationMin} minutes.`);
-
-  if (!senateResult.totalBills) {
-    errors.push(`Senate bills: 0 bills scraped from ${senateURL}`);
-  }
-
-  // Collect all individual failures across both chambers
-  const allIndividualFailures = [];
-  for (const [label, result] of [['House', houseResult], ['Senate', senateResult]]) {
-    if (result?.individualFailCount > 0) {
-      errors.push(`${label}: ${result.individualFailCount}/${result.totalIndividual} individual bill scrapes failed`);
-      for (const f of (result.individualFailures || [])) {
-        allIndividualFailures.push({ ...f, chamber: label });
-      }
-    }
+  // One aggregate scraping_stats row for the whole run (see summarizeChambers).
+  // Also covers the data-URL attempt + Playwright fallback, which no longer each write a row.
+  // This is the run's only stats write, so a failure must be visible: alert and
+  // exit non-zero (cronScrape) while still sending the notifications below.
+  let statsRecorded = true;
+  try {
+    await updateScrapingStats(runStats.billsSaved, runStats.success, runStats.errorMessage);
+  } catch (statsErr) {
+    statsRecorded = false;
+    console.error('[STATS] Failed to record run stats:', statsErr?.message || statsErr);
+    await sendAlertEmail('Scrape run stats could not be recorded (recovery cron)', [
+      `The recovery scrape at ${new Date().toISOString()} finished, but its scraping_stats row could not be written.`,
+      '/api/cron-health will keep showing the previous run until this is fixed.',
+      '',
+      `Error: ${statsErr?.message || statsErr}`,
+    ].join('\n'));
   }
 
   // Send cron job alert email if there were any errors or individual failures
@@ -232,28 +254,28 @@ async function cronScrape() {
       ...errors.map(e => `- ${e}`),
       '',
       `Year: ${currentYear}`,
-      `House bills scraped: ${houseResult.totalBills ?? 0}`,
-      `Senate bills scraped: ${senateResult.totalBills ?? 0}`,
+      `House bills scraped: ${billCounts.House}`,
+      `Senate bills scraped: ${billCounts.Senate}`,
     ];
 
-    if (allIndividualFailures.length > 0) {
+    if (individualFailures.length > 0) {
       body.push('', '--- Individual Bill Failures ---', '');
-      for (const f of allIndividualFailures) {
+      for (const f of individualFailures) {
         body.push(`  [${f.chamber}] Bill ID ${f.billId}: ${f.reason}`);
       }
     }
 
-    await sendAlertEmail('Scraping completed with failures (recovery cron)', body.join('\n'));
+    await sendAlertEmail(
+      allFailed ? 'Scraping FAILED for both chambers (recovery cron)' : 'Scraping completed with failures (recovery cron)',
+      body.join('\n'),
+    );
   }
 
   // Notify followers of any bill status / dead changes detected this run.
   // Merge changes collected across both chambers. Wrapped so a notification
   // failure never fails the scrape.
   try {
-    const allChanges = [
-      ...(houseResult?.statusChanges || []),
-      ...(senateResult?.statusChanges || []),
-    ];
+    const allChanges = statusChanges;
     const { usersNotified, changesSent } = await sendStatusChangeNotifications(allChanges);
     console.log(`[MAIN] Notifications: ${usersNotified} user(s), ${changesSent} change(s)`);
   } catch (notifyErr) {
@@ -285,6 +307,8 @@ async function cronScrape() {
       deadlineErr?.stack || 'No stack trace available',
     ].join('\n'));
   }
+
+  return { allFailed, statsRecorded };
 }
 
 const DRY_RUN = process.argv.slice(2).includes('--dry-run');
@@ -299,7 +323,7 @@ if (DRY_RUN) {
     });
 } else {
   cronScrape()
-    .then(() => process.exit(0))
+    .then((code) => process.exit(code))
     .catch(async (error) => {
       console.error('Error during recovery cron:', error);
 

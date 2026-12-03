@@ -6,6 +6,7 @@ import { computeChange } from '../statusChange.js';
 // Deterministic pattern-table classifier (kept the export name for back-compat).
 import { classifyStatusWithLLM as classifyBillStatus } from '../statusClassifierService.js';
 import { parseVersionsAndReports, saveVersionsAndReports } from './versions-reports.js';
+import { replaceStatusUpdates } from './status-updates.js';
 import {
   getRandomUserAgent,
   delay,
@@ -304,22 +305,13 @@ export async function saveUpdates(updates) {
   console.log(`[SAVE UPDATES] Replacing ${updates.length} updates for bill ${billId}...`);
 
   try {
-    // Delete all existing updates for this bill
-    await db
-      .deleteFrom('status_updates')
-      .where('bill_id', '=', billId)
-      .execute();
-
-    // Insert all fresh updates
-    await db
-      .insertInto('status_updates')
-      .values(updates)
-      .execute();
-
-    console.log(`[SAVE UPDATES] Saved ${updates.length} updates for bill ${billId}`);
-    return updates.length;
+    // Delete + insert in one transaction: a failed insert rolls the delete back,
+    // so the bill keeps its previous history instead of ending up with none.
+    const saved = await replaceStatusUpdates(db, billId, updates);
+    console.log(`[SAVE UPDATES] Saved ${saved} updates for bill ${billId}`);
+    return saved;
   } catch (error) {
-    console.error(`[SAVE UPDATES] Error saving updates for bill ${billId}:`, error);
+    console.error(`[SAVE UPDATES] Error saving updates for bill ${billId} (previous history kept):`, error);
     return 0;
   }
 }

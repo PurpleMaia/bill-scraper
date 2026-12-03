@@ -4,7 +4,6 @@ import { saveBills } from '../services/scraping/all-bills.js';
 import { scrapeIndividual } from '../services/scraping/individual-bill.js';
 import { getAllBillsContext } from '../services/bills.js';
 import { db } from '../../db/kysely/client.js';
-import { sendAlertEmail } from '../services/notifications/cron-alerts.js';
 import { listFixtures } from '../tests/__fixtures__/classifier/index.js';
 import { seedBefore, injectAfter, injectDeadlineWarning, resetHarness } from '../services/classifierTestService.js';
 import {
@@ -14,7 +13,8 @@ import {
   evaluateAccess,
   SESSION_COOKIE,
 } from '../services/auth/sessionAuth.js';
-import { fetchSession, loginWithCredentials, logoutUpstream } from '../services/auth/authBroker.js';
+import { fetchSession, loginWithCredentials, logoutUpstream, brokerLoopGuard } from '../services/auth/authBroker.js';
+import { withRunLock, SCRAPE_LOCK } from '../../db/kysely/run-lock.js';
 const router = Router();
 
 // Issue a Secure cookie only when the request actually arrived over HTTPS (directly or via
@@ -25,6 +25,9 @@ function isSecureRequest(req) {
 }
 
 // --- UI-gate auth (brokered against sibling dev-bill-tracker app; shared DB) ---
+
+// Fail fast if the broker target points back at this app (see brokerLoopGuard).
+router.use('/auth', brokerLoopGuard);
 
 // GET /api/auth/session - who-am-I check for the frontend gate.
 // Relays dev-bill-tracker's session, then applies this app's email-domain access rule.
@@ -98,12 +101,21 @@ router.post('/auth/logout', async (req, res) => {
 });
 
 // GET /api/scrape-bills - Start scraping process
+// Shares the cron's run lock so a manual scrape can't overlap the cron or scrape:recover.
 router.get('/scrape-bills', async (req, res) => {
   try {
-    const result = await main();
-    res.json({ 
-      bills: result.bills, 
-      individualBillsData: result.individualBillsData 
+    const { acquired, result } = await withRunLock(SCRAPE_LOCK, (signal) => main({ signal }));
+    if (!acquired) {
+      return res.status(409).json({
+        error: 'scrape_in_progress',
+        details: 'Another scrape (the daily cron or scrape:recover) is already running. Try again once it finishes.',
+      });
+    }
+    // main() returns nothing today; optional chaining keeps the response from
+    // crashing (it threw "Cannot read properties of undefined" after every scrape).
+    res.json({
+      bills: result?.bills,
+      individualBillsData: result?.individualBillsData,
     });
   } catch (error) {
     console.error('Error in scrape-bills endpoint:', error);
@@ -167,6 +179,10 @@ router.post('/scrape-individual', async (req, res) =>{
 })
 
 // GET /api/cron-health - Check if cron job has run recently
+// Read-only: it reports status but sends no alerts. It is public and the dashboard
+// widget calls it on every page load, so emailing from here sent one alert per
+// visitor (or per refresh) during an outage. "The cron hasn't run" is alerted by
+// the Better Stack heartbeat instead (server/services/monitoring/heartbeat.js).
 router.get('/cron-health', async (req, res) => {
   try {
     const latest = await db
@@ -178,23 +194,12 @@ router.get('/cron-health', async (req, res) => {
 
     if (!latest) {
       const msg = 'No scraping stats found — cron job may have never run.';
-      await sendAlertEmail('No scraping history found', msg);
       return res.json({ healthy: false, reason: msg });
     }
 
     const hoursSince = (Date.now() - new Date(latest.last_scrape_time).getTime()) / (1000 * 60 * 60);
     const stale = hoursSince > 26;
     const healthy = !stale && latest.success;
-
-    if (stale) {
-      await sendAlertEmail('Cron job has not run', [
-        `The last scrape was ${hoursSince.toFixed(1)} hours ago (${latest.last_scrape_time}).`,
-        `Expected a scrape within the last 26 hours.`,
-        '',
-        `Last result: success=${latest.success}, bills_scraped=${latest.bills_scraped}`,
-        latest.error_message ? `Error: ${latest.error_message}` : '',
-      ].join('\n'));
-    }
 
     res.json({
       healthy,

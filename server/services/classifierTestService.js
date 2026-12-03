@@ -4,6 +4,7 @@ import { computeChange, describeChange } from './statusChange.js';
 import { sendBillUpdateEmail, sendDeadlineWarningEmail } from './notifications/bill-updates-digest.js';
 import { computeDeadlineWarning, sendDeadlineWarnings, daysUntil, tierForDaysLeft } from './notifications/deadline-warnings.js';
 import { getFixture } from '../tests/__fixtures__/classifier/index.js';
+import { replaceStatusUpdates as replaceBillStatusUpdates } from './scraping/status-updates.js';
 
 // All harness bills share this URL prefix so resetHarness() can find and delete only them.
 // Real scraped bills never use a test:// URL, so production data is never touched.
@@ -13,21 +14,17 @@ const sentinelUrl = (fixtureId) => `${SENTINEL_PREFIX}${fixtureId}`;
 
 /**
  * Replace a bill's status_updates with the given fixture rows.
- * Mirrors the delete-then-insert pattern in scraping/individual-bill.js saveUpdates().
+ * Same atomic delete+insert the scraper uses (scraping/status-updates.js).
  * @param {string} billId
  * @param {Array<[string, string, string]>} statusLog rows of [date, chamber, statustext]
  */
 async function replaceStatusUpdates(billId, statusLog) {
-  await db.deleteFrom('status_updates').where('bill_id', '=', billId).execute();
-  if (!statusLog?.length) return;
-  await db.insertInto('status_updates').values(
-    statusLog.map(([date, chamber, statustext]) => ({
-      bill_id: billId,
-      date,
-      chamber,
-      statustext,
-    }))
-  ).execute();
+  await replaceBillStatusUpdates(db, billId, (statusLog ?? []).map(([date, chamber, statustext]) => ({
+    bill_id: billId,
+    date,
+    chamber,
+    statustext,
+  })));
 }
 
 /** Newest status text in a fixture log (row 0 is newest first). */

@@ -4,6 +4,8 @@
  *
  *   node scripts/sim/reset.js
  *
+ * Refuses to run on production (see server/services/productionGuard.js).
+ *
  * Removes: sim bills' status_updates, sim testimonies, sim user_bills follows,
  * the sim bills themselves, and the local contact-flag file. The sim `user`
  * row (ALERT_EMAIL) is left in place — it may be a real account.
@@ -17,8 +19,11 @@ import { ROSTER } from '../../server/services/sim/scenarios.js';
 import { sentinelUrl } from '../../server/services/sim/simRunner.js';
 import { FLAG_FILE } from '../../server/services/sim/flagStore.js';
 import { TESTIFIER_PREFIX } from '../../server/services/sim/simUsers.js';
+import { assertNotProduction } from '../../server/services/productionGuard.js';
 
 async function main() {
+  assertNotProduction('scripts/sim/reset.js');
+
   const urls = ROSTER.map((b) => sentinelUrl(b.simId));
   const bills = await db.selectFrom('bills').select('id').where('bill_url', 'in', urls).execute();
   const billIds = bills.map((b) => b.id);

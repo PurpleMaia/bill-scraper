@@ -11,9 +11,44 @@ import {
   extractSessionFromSetCookie,
 } from './sessionAuth.js';
 
-// Base URL of the dev-bill-tracker API. Overridable per environment (sandbox vs prod).
+// Last resort when neither BILL_TRACKER_API_URL nor APP_URL is set.
+const DEFAULT_BILL_TRACKER_API_URL = 'https://dev-bill-tracker.purplemaia.org/api';
+
+const trimSlashes = (url) => url.replace(/\/+$/, '');
+
+// Loop guard. APP_URL must be the BILL-TRACKER's URL. If a deployment sets it (or
+// BILL_TRACKER_API_URL) to THIS app's own origin, brokered calls would land on this
+// app's own /api/auth/* routes, which broker again: unbounded recursion, and
+// sign-in hangs. Every outbound broker request carries this header, and
+// brokerLoopGuard (mounted on /api/auth) fails fast when it sees one come back.
+export const BROKER_HOP_HEADER = 'x-foodplus-auth-broker';
+const HOP = { [BROKER_HOP_HEADER]: '1' };
+
+/** Express middleware for this app's /api/auth routes. */
+export function brokerLoopGuard(req, res, next) {
+  if (req.headers?.[BROKER_HOP_HEADER]) {
+    console.error(
+      `[AUTH] Broker loop: sign-in was brokered to this app itself (${billTrackerApiBase()}). ` +
+      'Set APP_URL (or BILL_TRACKER_API_URL) to the bill-tracker URL, not this app\'s.',
+    );
+    return res.status(508).json({ error: 'auth_broker_loop' });
+  }
+  return next();
+}
+
+// Base URL of the bill-tracker API that sign-in, session checks and logout are brokered to.
+// Resolution order:
+//   1. BILL_TRACKER_API_URL — explicit override, only needed if the API isn't at APP_URL/api
+//   2. APP_URL + '/api'     — APP_URL is the bill-tracker app (same base the email links
+//                             use), so each environment follows its own APP_URL
+//   3. the dev tracker      — local fallback
+// Read on every call so the value is never frozen at import time.
 export function billTrackerApiBase() {
-  return ('https://dev-bill-tracker.purplemaia.org/api').replace(/\/$/, '');
+  const override = (process.env.BILL_TRACKER_API_URL || '').trim();
+  if (override) return trimSlashes(override);
+  const appUrl = (process.env.APP_URL || '').trim();
+  if (appUrl) return `${trimSlashes(appUrl)}/api`;
+  return DEFAULT_BILL_TRACKER_API_URL;
 }
 
 /**
@@ -26,7 +61,7 @@ export function billTrackerApiBase() {
  * route can tell "provider unreachable" (502) apart from "not logged in".
  */
 export async function fetchSession(sessionToken) {
-  const headers = {};
+  const headers = { ...HOP };
   if (sessionToken) headers.Cookie = `${SESSION_COOKIE}=${sessionToken}`;
 
   const resp = await fetch(`${billTrackerApiBase()}/auth/session`, {
@@ -50,7 +85,7 @@ export async function loginWithCredentials(authString, password) {
   // dev-bill-tracker's loginSchema expects `authString` (email OR username) + `password`.
   const resp = await fetch(`${billTrackerApiBase()}/auth/login`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { ...HOP, 'Content-Type': 'application/json' },
     body: JSON.stringify({ authString, password }),
   });
 
@@ -89,7 +124,7 @@ export async function logoutUpstream(sessionToken) {
   try {
     await fetch(`${billTrackerApiBase()}/auth/logout`, {
       method: 'POST',
-      headers: { Cookie: `${SESSION_COOKIE}=${sessionToken}` },
+      headers: { ...HOP, Cookie: `${SESSION_COOKIE}=${sessionToken}` },
     });
   } catch {
     // ignore — our cookie clear below is the source of truth for this app

@@ -20,15 +20,24 @@ separately, on the production app.
 | `DATABASE_URL` | **Required** | Kysely (`db/kysely/client.js`) | **Different per env** — sandbox and prod must point at their own Postgres/Supabase DBs. Never share. |
 | `RESEND_API_KEY` | Required for email | Notifications (`server/services/notifications/`) | Enables status digests, deadline warnings, and cron/scrape alerts. If unset, email is skipped (logged, non-fatal). |
 | `ALERT_EMAIL` | Recommended | `cron-alerts.js` | Where cron/scrape alerts go. Defaults to `data@purplemaia.org` if unset. **Prod should point at the real ops address, not a personal one.** |
-| `ALERT_FROM` | Optional | notifications | From-address. Defaults to `Food+ Alerts <onboarding@resend.dev>` (a Resend test sender). **Prod should use a verified domain sender**, not the resend.dev default. |
+| `EMAIL_FROM` | Recommended | `bill-updates-digest.js`, `send-digest-all-users.js` | From-address for **user-facing** email (daily digest, deadline warnings, bill updates), e.g. `Hawaiʻi Bill Tracker <updates@your-verified-domain>`. Falls back to `ALERT_FROM`, then the resend.dev test sender. **Must be on the Resend-verified domain.** |
+| `ALERT_FROM` | Optional | `cron-alerts.js` | From-address for **internal** cron/scrape alerts sent to `ALERT_EMAIL`. Defaults to `Food+ Alerts <onboarding@resend.dev>` (a Resend test sender). **Prod should use a verified domain sender**, not the resend.dev default. |
+| `BETTERSTACK_HEARTBEAT_URL` | Recommended (prod) | `cron-scrape.js` | Better Stack heartbeat URL. Pinged when the daily scrape finishes (`/fail` appended on a crash or when both chambers scrape 0 bills). Unset = no ping. Use a **separate heartbeat per app** so sandbox runs don't mask a missed production run. |
 | `OPENAI_API_KEY` | Required for food classifier | `llmService.js` | Food-related classifier only (NOT the bill-stage classifier, which is deterministic). |
 | `OPENAI_BASE_URL` | Required for food classifier | `llmService.js` | Base URL for the OpenAI-compatible endpoint. |
 | `VLLM` / `LLM` | Required for food classifier | `llmService.js` | Model name (`VLLM` takes precedence over `LLM`). |
 | `VITE_SUPABASE_URL` | Required (frontend build) | SPA | Baked in at **build** time (Vite). Must be present when the build runs. Different per env. |
 | `VITE_SUPABASE_ANON_KEY` | Required (frontend build) | SPA | Baked in at build time. Different per env. |
-| `APP_URL` | Optional | `bill-updates-digest.js` | Base URL used in email links. Defaults to `https://foodplus.purplemaia.org`. **Sandbox should override to the sandbox URL** so links don't point at prod. |
+| `APP_URL` | **Required on prod** | `bill-updates-digest.js`, `authBroker.js` | Base URL of the bill-tracker app. Used for email links **and** sign-in (brokered to `APP_URL/api`). Email links default to `https://foodplus.purplemaia.org`, but sign-in falls back to the **dev** tracker when unset, so set it explicitly on every app. **Sandbox should point at the sandbox tracker** so links and sign-in don't hit prod. |
+| `BILL_TRACKER_API_URL` | Optional override | `server/services/auth/authBroker.js` | Base URL of the bill-tracker API that sign-in, session checks and logout are brokered to (no trailing `/auth`). **Defaults to `APP_URL` + `/api`**, so each environment follows its own `APP_URL`. Set this only if the tracker API is not at `APP_URL/api`. If neither is set, falls back to `https://dev-bill-tracker.purplemaia.org/api`. |
 | `PORT` | Optional | `server/index.js` | Defaults to 3000. Dokku sets this automatically; usually leave unset. |
 | `DB_POOL_MAX` | Optional | `db/kysely/client.js` | Max Postgres pool connections. Defaults to 10. |
+
+The sim reset/seed scripts (`scripts/sim/reset.js`, `seed.js`, `seed-committees.js`) and
+`scripts/seed-e2e-notifications.js` refuse to run when `NODE_ENV=production`
+(`server/services/productionGuard.js`). The deployed apps run with that set, so those scripts
+only run from a local checkout. The guard cannot see which database `DATABASE_URL` points at —
+never run them locally with `.env` aimed at the production DB.
 
 ### Set them:
 
@@ -37,6 +46,7 @@ separately, on the production app.
 dokku config:set foodplus-dev \
   DATABASE_URL=... \
   RESEND_API_KEY=... \
+  EMAIL_FROM="Hawaiʻi Bill Tracker <updates@your-verified-domain>" \
   ALERT_EMAIL=... \
   OPENAI_API_KEY=... OPENAI_BASE_URL=... VLLM=... \
   VITE_SUPABASE_URL=... VITE_SUPABASE_ANON_KEY=... \
@@ -114,8 +124,9 @@ Do **not** reach for PgBouncer for this. It solves concurrent demand, not leaked
 ## 4. Quick pre-deploy checklist (per app)
 
 - [ ] `DATABASE_URL` set to *this env's* database (not shared across envs)
-- [ ] `RESEND_API_KEY` set; `ALERT_EMAIL` / `ALERT_FROM` point at the right (prod-appropriate) addresses
+- [ ] `RESEND_API_KEY` set; `EMAIL_FROM` (user email) / `ALERT_EMAIL` / `ALERT_FROM` (ops alerts) point at the right (prod-appropriate) addresses
 - [ ] `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `VLLM` set (food classifier)
 - [ ] `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` set (needed at build time)
 - [ ] `APP_URL` overridden on sandbox so email links don't point at prod
+- [ ] `APP_URL` is the production bill-tracker URL on prod: sign-in is brokered to `APP_URL/api` (unless `BILL_TRACKER_API_URL` overrides it)
 - [ ] `idle_session_timeout = '2h'` set on *this env's* database (§3); otherwise dead sessions fill the 100-connection cap

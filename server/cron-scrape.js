@@ -1,13 +1,39 @@
 /* Exclusive file function for cron job to call (same logic as main() in scrapingService.js) */
-import { startScraping } from './services/scrapingService.js';
+import { startScraping, updateScrapingStats } from './services/scrapingService.js';
 import { sendAlertEmail } from './services/notifications/cron-alerts.js';
 import { db } from '../db/kysely/client.js';
 import { reapIdleConnections } from '../db/kysely/connection-health.js';
+import { withRunLock, SCRAPE_LOCK } from '../db/kysely/run-lock.js';
+import { scrapeEachChamber, summarizeChambers } from './services/scraping/chambers.js';
 import { sendDailyDigest } from './services/notificationService.js';
+import { pingHeartbeat } from './services/monitoring/heartbeat.js';
 import { checkApproachingDeadlines, checkTestimonyDeadlines } from './services/notifications/deadline-warnings.js';
 import { fetchLivingNonSim, fetchLivingNonSimWithStatus } from './services/sim/simDeadlineFetchers.js';
 
+// Only one scrape pipeline may run at a time (this cron, its other daily slot,
+// or `npm run scrape:recover`). The lock is taken BEFORE the idle-connection
+// reap, so a run that loses the lock exits without touching anything.
 async function cronScrape() {
+    const { acquired, result } = await withRunLock(SCRAPE_LOCK, runPipeline);
+    if (acquired) {
+      // Heartbeat: success unless BOTH chambers came back empty (nothing was
+      // scraped) or the run's stats row couldn't be written. One failed chamber
+      // is still a completed run — its details go out in the alert email. A
+      // skipped run sends no ping; the run holding the lock pings when it
+      // finishes, so a stuck run shows up as missed pings.
+      await pingHeartbeat(result?.allFailed || result?.statsRecorded === false ? 'fail' : 'success');
+    } else {
+      console.warn('[MAIN] Another scrape is already running; this run was skipped.');
+      await sendAlertEmail('Cron run skipped (scrape already running)', [
+        `A scheduled scrape at ${new Date().toISOString()} was skipped because another`,
+        'scrape (cron or scrape:recover) still holds the run lock.',
+        '',
+        'One overlap is harmless. If this repeats, a previous run may be stuck.',
+      ].join('\n'));
+    }
+}
+
+async function runPipeline(signal) {
     // Free connection slots held by leaked/dead clients (e.g. closed DBeaver
     // windows) before the scrape opens its own; a full server cap surfaces
     // as "too many clients". Never fails the scrape.
@@ -24,35 +50,31 @@ async function cronScrape() {
     const houseURL = `https://data.capitol.hawaii.gov/advreports/advreport.aspx?year=${currentYear}&report=deadline&active=true&rpt_type=&measuretype=hb&title=House%20Bills%20with%20Action%20Taken%20in%20${currentYear}%20Only`;
     const senateURL = `https://data.capitol.hawaii.gov/advreports/advreport.aspx?year=${currentYear}&report=deadline&active=true&rpt_type=&measuretype=sb&title=Senate%20Bills%20with%20Action%20Taken%20in%20${currentYear}%20Only`;
 
-    const errors = [];
+    // Each chamber is isolated: a House failure (e.g. the advreport.aspx 500)
+    // no longer skips the Senate scrape or the digest below.
+    const outcomes = await scrapeEachChamber(
+      [{ label: 'House', url: houseURL }, { label: 'Senate', url: senateURL }],
+      (_label, url) => startScraping(url, { recordStats: false, signal }),
+      { signal },
+    );
+    const { errors, individualFailures, statusChanges, billCounts, allFailed, runStats } = summarizeChambers(outcomes);
 
-    // Scrape House bills URL
-    console.log('[MAIN] Scraping House bills...');
-    const houseResult = await startScraping(houseURL);
-    console.log(`[MAIN] Finished scraping House bills in ${houseResult.durationMin} minutes.`);
-
-    if (!houseResult.totalBills) {
-      errors.push(`House bills: 0 bills scraped from ${houseURL}`);
-    }
-
-    // Scrape Senate bills URL
-    console.log('[MAIN] Scraping Senate bills...');
-    const senateResult = await startScraping(senateURL);
-    console.log(`[MAIN] Finished scraping Senate bills in ${senateResult.durationMin} minutes.`);
-
-    if (!senateResult.totalBills) {
-      errors.push(`Senate bills: 0 bills scraped from ${senateURL}`);
-    }
-
-    // Collect all individual failures across both chambers
-    const allIndividualFailures = [];
-    for (const [label, result] of [['House', houseResult], ['Senate', senateResult]]) {
-      if (result?.individualFailCount > 0) {
-        errors.push(`${label}: ${result.individualFailCount}/${result.totalIndividual} individual bill scrapes failed`);
-        for (const f of (result.individualFailures || [])) {
-          allIndividualFailures.push({ ...f, chamber: label });
-        }
-      }
+    // One aggregate scraping_stats row for the whole run (see summarizeChambers).
+    // A failed write isn't allowed to fail the run (the digest still goes out),
+    // but it must not read as healthy either: /api/cron-health would keep
+    // showing an older row, so the heartbeat reports failure below.
+    let statsRecorded = true;
+    try {
+      await updateScrapingStats(runStats.billsSaved, runStats.success, runStats.errorMessage);
+    } catch (statsErr) {
+      statsRecorded = false;
+      console.error('[STATS] Failed to record run stats:', statsErr?.message || statsErr);
+      await sendAlertEmail('Scrape run stats could not be recorded', [
+        `The scrape at ${new Date().toISOString()} finished, but its scraping_stats row could not be written.`,
+        '/api/cron-health will keep showing the previous run until this is fixed.',
+        '',
+        `Error: ${statsErr?.message || statsErr}`,
+      ].join('\n'));
     }
 
     // Send cron job alert email if there were any errors or individual failures
@@ -63,18 +85,21 @@ async function cronScrape() {
         ...errors.map(e => `- ${e}`),
         '',
         `Year: ${currentYear}`,
-        `House bills scraped: ${houseResult.totalBills ?? 0}`,
-        `Senate bills scraped: ${senateResult.totalBills ?? 0}`,
+        `House bills scraped: ${billCounts.House}`,
+        `Senate bills scraped: ${billCounts.Senate}`,
       ];
 
-      if (allIndividualFailures.length > 0) {
+      if (individualFailures.length > 0) {
         body.push('', '--- Individual Bill Failures ---', '');
-        for (const f of allIndividualFailures) {
+        for (const f of individualFailures) {
           body.push(`  [${f.chamber}] Bill ID ${f.billId}: ${f.reason}`);
         }
       }
 
-      await sendAlertEmail('Scraping completed with failures', body.join('\n'));
+      await sendAlertEmail(
+        allFailed ? 'Scraping FAILED for both chambers' : 'Scraping completed with failures',
+        body.join('\n'),
+      );
     }
 
     // Notify followers of any bill status / dead changes detected this run.
@@ -95,10 +120,9 @@ async function cronScrape() {
     // a single message. Wrapped so a failure never fails the scrape.
     try {
       const today = new Date().toISOString().split('T')[0];
-      const allChanges = [
-        ...(houseResult?.statusChanges || []),
-        ...(senateResult?.statusChanges || []),
-      ];
+      // Changes from whichever chambers succeeded. Even if both failed, the
+      // deadline scan reads the DB, so at-risk warnings still go out.
+      const allChanges = statusChanges;
       // Approaching legislative deadlines (7-day / 3-day) + testimony windows
       // closing. Sim bills are excluded from the real deadline scan: the real
       // session deadlines all predate the sim window, so they'd read as
@@ -121,6 +145,8 @@ async function cronScrape() {
         notifyErr?.stack || 'No stack trace available',
       ].join('\n'));
     }
+
+    return { allFailed, statsRecorded };
 }
 
 cronScrape().catch(async (error) => {
@@ -134,6 +160,10 @@ cronScrape().catch(async (error) => {
     `Stack trace:`,
     error?.stack || 'No stack trace available',
   ].join('\n'));
+
+  // Opens a Better Stack incident right away — independent of Resend, so a
+  // crash is reported even if the alert email above didn't go out.
+  await pingHeartbeat('fail');
 
   process.exit(1);
 });

@@ -10,7 +10,7 @@ export { computeChange } from './statusChange.js';
  * Main entry point for scraping bills from the Hawaii State Legislature website. 
  * Scrapes both House and Senate bills for the current year, saves them to the database, and scrapes individual bill pages for additional details.
  */
-export async function main() {
+export async function main({ signal } = {}) {
     const currentYear = new Date().getFullYear();
 
     console.log(`Starting server job scraping for year ${currentYear}...`);
@@ -20,15 +20,16 @@ export async function main() {
     // Scrape House bills URL
     console.log('[MAIN] Scraping House bills...');
     const houseStartTime = Date.now();    
-    await startScraping(houseURL);    
+    await startScraping(houseURL, { signal });
     const houseEndTime = Date.now();
     const dH = (houseEndTime - houseStartTime) / 1000 / 60; // in minutes
     console.log(`[MAIN] Finished scraping House bills in ${dH} minutes.`);
 
     // Scrape Senate bills URL
+    signal?.throwIfAborted(); // run lock lost during the House scrape: stop
     console.log('[MAIN] Scraping Senate bills...');
     const senateStartTime = Date.now();
-    await startScraping(senateURL);
+    await startScraping(senateURL, { signal });
     const senateEndTime = Date.now();
     const dS = (senateEndTime - senateStartTime) / 1000 / 60; // in minutes
     console.log(`[MAIN] Finished scraping Senate bills in ${dS} minutes.`);
@@ -39,6 +40,12 @@ export async function main() {
  * @param {*} url 
  */
 export async function startScraping(url, options = {}) {
+  // recordStats:false lets a multi-chamber caller (cron-scrape.js, scrape.js)
+  // write one aggregate scraping_stats row per run instead of one per chamber.
+  const recordStats = options.recordStats !== false;
+  // Aborted by withRunLock when the run lock is lost: stop between steps so a
+  // run that no longer holds the lock can't keep writing alongside a new one.
+  const { signal } = options;
   let billCount = 0;
   let individualSuccessCount = 0;
   let individualFailCount = 0;
@@ -47,8 +54,10 @@ export async function startScraping(url, options = {}) {
   const startTime = Date.now(); // function-scoped so the catch block can compute duration too
 
   try {
+    signal?.throwIfAborted(); // e.g. scrape.js's Playwright fallback after an abort
     const bills = await scrapeBills(url, options);
     billCount = bills.length;
+    signal?.throwIfAborted();
 
     // return bill ids for scraping individual bills
     const { billIds, newBillIds } = await saveBills(bills);
@@ -59,6 +68,7 @@ export async function startScraping(url, options = {}) {
     console.log(`[INDIVIDUAL] Scraping ${billIds.length} individual bills in batches of ${INDIVIDUAL_BATCH_SIZE}...`);
 
     for (let i = 0; i < billIds.length; i += INDIVIDUAL_BATCH_SIZE) {
+      signal?.throwIfAborted();
       const batch = billIds.slice(i, i + INDIVIDUAL_BATCH_SIZE);
       const batchNum = Math.floor(i / INDIVIDUAL_BATCH_SIZE) + 1;
       const totalBatches = Math.ceil(billIds.length / INDIVIDUAL_BATCH_SIZE);
@@ -97,7 +107,7 @@ export async function startScraping(url, options = {}) {
     const statsMessage = `Scraped ${billCount} bills, ${individualSuccessCount}/${billIds.length} individual pages in ${durationSec}s` +
       (individualFailCount > 0 ? ` (${individualFailCount} individual failures)` : '');
     console.log(`[STATS] ${statsMessage}`);
-    await updateScrapingStats(billIds.length, true, individualFailCount > 0 ? `${individualFailCount} individual scrape failures` : null);
+    if (recordStats) await updateScrapingStats(billIds.length, true, individualFailCount > 0 ? `${individualFailCount} individual scrape failures` : null);
 
     // Return metadata and failure details for alerting
     return { totalBills: bills.length, individualFailCount, individualFailures, totalIndividual: billIds.length, statusChanges, durationMin };
@@ -105,7 +115,7 @@ export async function startScraping(url, options = {}) {
     console.error('Error during scraping:', error);
     const durationSec = ((Date.now() - startTime) / 1000).toFixed(1);
     const errorMessage = `${error instanceof Error ? error.message : 'Unknown error'} (after ${durationSec}s, ${billCount} bills found)`;
-    await updateScrapingStats(0, false, errorMessage);
+    if (recordStats) await updateScrapingStats(0, false, errorMessage);
     throw error;
   }
 }
