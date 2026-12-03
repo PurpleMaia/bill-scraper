@@ -28,8 +28,8 @@ separately, on the production app.
 | `VLLM` / `LLM` | Required for food classifier | `llmService.js` | Model name (`VLLM` takes precedence over `LLM`). |
 | `VITE_SUPABASE_URL` | Required (frontend build) | SPA | Baked in at **build** time (Vite). Must be present when the build runs. Different per env. |
 | `VITE_SUPABASE_ANON_KEY` | Required (frontend build) | SPA | Baked in at build time. Different per env. |
-| `APP_URL` | Optional | `bill-updates-digest.js` | Base URL used in email links. Defaults to `https://foodplus.purplemaia.org`. **Sandbox should override to the sandbox URL** so links don't point at prod. |
-| `BILL_TRACKER_API_URL` | **Required on prod** | `server/services/auth/authBroker.js` | Base URL of the bill-tracker API that sign-in, session checks and logout are brokered to (no trailing `/auth`). Defaults to `https://dev-bill-tracker.purplemaia.org/api`, which is right for the sandbox only. **Prod must set it to the production bill-tracker's `/api` URL**, or prod sign-in validates against the dev tracker. |
+| `APP_URL` | **Required on prod** | `bill-updates-digest.js`, `authBroker.js` | Base URL of the bill-tracker app. Used for email links **and** sign-in (brokered to `APP_URL/api`). Email links default to `https://foodplus.purplemaia.org`, but sign-in falls back to the **dev** tracker when unset, so set it explicitly on every app. **Sandbox should point at the sandbox tracker** so links and sign-in don't hit prod. |
+| `BILL_TRACKER_API_URL` | Optional override | `server/services/auth/authBroker.js` | Base URL of the bill-tracker API that sign-in, session checks and logout are brokered to (no trailing `/auth`). **Defaults to `APP_URL` + `/api`**, so each environment follows its own `APP_URL`. Set this only if the tracker API is not at `APP_URL/api`. If neither is set, falls back to `https://dev-bill-tracker.purplemaia.org/api`. |
 | `PORT` | Optional | `server/index.js` | Defaults to 3000. Dokku sets this automatically; usually leave unset. |
 | `DB_POOL_MAX` | Optional | `db/kysely/client.js` | Max Postgres pool connections. Defaults to 10. |
 
@@ -128,5 +128,5 @@ Do **not** reach for PgBouncer for this. It solves concurrent demand, not leaked
 - [ ] `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `VLLM` set (food classifier)
 - [ ] `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` set (needed at build time)
 - [ ] `APP_URL` overridden on sandbox so email links don't point at prod
-- [ ] `BILL_TRACKER_API_URL` set on prod to the production bill-tracker API (sandbox can use the default)
+- [ ] `APP_URL` is the production bill-tracker URL on prod: sign-in is brokered to `APP_URL/api` (unless `BILL_TRACKER_API_URL` overrides it)
 - [ ] `idle_session_timeout = '2h'` set on *this env's* database (§3); otherwise dead sessions fill the 100-connection cap

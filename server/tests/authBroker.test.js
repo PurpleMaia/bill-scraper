@@ -9,21 +9,36 @@ function mockFetch(handler) {
   globalThis.fetch = async (url, opts) => handler(String(url), opts || {});
 }
 
+const realAppUrl = process.env.APP_URL;
+
 afterEach(() => {
   globalThis.fetch = realFetch;
   if (realApiUrl === undefined) delete process.env.BILL_TRACKER_API_URL;
   else process.env.BILL_TRACKER_API_URL = realApiUrl;
+  if (realAppUrl === undefined) delete process.env.APP_URL;
+  else process.env.APP_URL = realAppUrl;
 });
 
-test('billTrackerApiBase reads BILL_TRACKER_API_URL and strips trailing slashes', () => {
-  process.env.BILL_TRACKER_API_URL = 'https://tracker.example.org/api/';
-  assert.equal(billTrackerApiBase(), 'https://tracker.example.org/api');
-});
-
-test('billTrackerApiBase falls back to the dev tracker when the variable is unset or blank', () => {
+test('billTrackerApiBase derives APP_URL + /api', () => {
   delete process.env.BILL_TRACKER_API_URL;
+  process.env.APP_URL = 'https://tracker.example.org';
+  assert.equal(billTrackerApiBase(), 'https://tracker.example.org/api');
+  process.env.APP_URL = 'https://tracker.example.org//';
+  assert.equal(billTrackerApiBase(), 'https://tracker.example.org/api', 'no double slash');
+});
+
+test('BILL_TRACKER_API_URL overrides APP_URL and strips trailing slashes', () => {
+  process.env.APP_URL = 'https://tracker.example.org';
+  process.env.BILL_TRACKER_API_URL = 'https://elsewhere.example.org/api/';
+  assert.equal(billTrackerApiBase(), 'https://elsewhere.example.org/api');
+});
+
+test('billTrackerApiBase falls back to the dev tracker when both are unset or blank', () => {
+  delete process.env.BILL_TRACKER_API_URL;
+  delete process.env.APP_URL;
   assert.equal(billTrackerApiBase(), 'https://dev-bill-tracker.purplemaia.org/api');
   process.env.BILL_TRACKER_API_URL = '  ';
+  process.env.APP_URL = ' ';
   assert.equal(billTrackerApiBase(), 'https://dev-bill-tracker.purplemaia.org/api');
 });
 

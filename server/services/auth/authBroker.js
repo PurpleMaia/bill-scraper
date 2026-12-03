@@ -11,15 +11,24 @@ import {
   extractSessionFromSetCookie,
 } from './sessionAuth.js';
 
-// Used when BILL_TRACKER_API_URL is unset (local dev and the sandbox app).
+// Last resort when neither BILL_TRACKER_API_URL nor APP_URL is set.
 const DEFAULT_BILL_TRACKER_API_URL = 'https://dev-bill-tracker.purplemaia.org/api';
 
+const trimSlashes = (url) => url.replace(/\/+$/, '');
+
 // Base URL of the bill-tracker API that sign-in, session checks and logout are brokered to.
-// Set BILL_TRACKER_API_URL per environment; production must point it at the production
-// bill-tracker. Read on every call so the value is never frozen at import time.
+// Resolution order:
+//   1. BILL_TRACKER_API_URL — explicit override, only needed if the API isn't at APP_URL/api
+//   2. APP_URL + '/api'     — APP_URL is the bill-tracker app (same base the email links
+//                             use), so each environment follows its own APP_URL
+//   3. the dev tracker      — local fallback
+// Read on every call so the value is never frozen at import time.
 export function billTrackerApiBase() {
-  const configured = (process.env.BILL_TRACKER_API_URL || '').trim();
-  return (configured || DEFAULT_BILL_TRACKER_API_URL).replace(/\/+$/, '');
+  const override = (process.env.BILL_TRACKER_API_URL || '').trim();
+  if (override) return trimSlashes(override);
+  const appUrl = (process.env.APP_URL || '').trim();
+  if (appUrl) return `${trimSlashes(appUrl)}/api`;
+  return DEFAULT_BILL_TRACKER_API_URL;
 }
 
 /**
