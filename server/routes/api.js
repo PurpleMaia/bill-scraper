@@ -4,7 +4,6 @@ import { saveBills } from '../services/scraping/all-bills.js';
 import { scrapeIndividual } from '../services/scraping/individual-bill.js';
 import { getAllBillsContext } from '../services/bills.js';
 import { db } from '../../db/kysely/client.js';
-import { sendAlertEmail } from '../services/notifications/cron-alerts.js';
 import { listFixtures } from '../tests/__fixtures__/classifier/index.js';
 import { seedBefore, injectAfter, injectDeadlineWarning, resetHarness } from '../services/classifierTestService.js';
 import {
@@ -167,6 +166,10 @@ router.post('/scrape-individual', async (req, res) =>{
 })
 
 // GET /api/cron-health - Check if cron job has run recently
+// Read-only: it reports status but sends no alerts. It is public and the dashboard
+// widget calls it on every page load, so emailing from here sent one alert per
+// visitor (or per refresh) during an outage. "The cron hasn't run" is alerted by
+// the Better Stack heartbeat instead (server/services/monitoring/heartbeat.js).
 router.get('/cron-health', async (req, res) => {
   try {
     const latest = await db
@@ -178,23 +181,12 @@ router.get('/cron-health', async (req, res) => {
 
     if (!latest) {
       const msg = 'No scraping stats found — cron job may have never run.';
-      await sendAlertEmail('No scraping history found', msg);
       return res.json({ healthy: false, reason: msg });
     }
 
     const hoursSince = (Date.now() - new Date(latest.last_scrape_time).getTime()) / (1000 * 60 * 60);
     const stale = hoursSince > 26;
     const healthy = !stale && latest.success;
-
-    if (stale) {
-      await sendAlertEmail('Cron job has not run', [
-        `The last scrape was ${hoursSince.toFixed(1)} hours ago (${latest.last_scrape_time}).`,
-        `Expected a scrape within the last 26 hours.`,
-        '',
-        `Last result: success=${latest.success}, bills_scraped=${latest.bills_scraped}`,
-        latest.error_message ? `Error: ${latest.error_message}` : '',
-      ].join('\n'));
-    }
 
     res.json({
       healthy,
