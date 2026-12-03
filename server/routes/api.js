@@ -13,7 +13,7 @@ import {
   evaluateAccess,
   SESSION_COOKIE,
 } from '../services/auth/sessionAuth.js';
-import { fetchSession, loginWithCredentials, logoutUpstream } from '../services/auth/authBroker.js';
+import { fetchSession, loginWithCredentials, logoutUpstream, brokerLoopGuard } from '../services/auth/authBroker.js';
 const router = Router();
 
 // Issue a Secure cookie only when the request actually arrived over HTTPS (directly or via
@@ -24,6 +24,9 @@ function isSecureRequest(req) {
 }
 
 // --- UI-gate auth (brokered against sibling dev-bill-tracker app; shared DB) ---
+
+// Fail fast if the broker target points back at this app (see brokerLoopGuard).
+router.use('/auth', brokerLoopGuard);
 
 // GET /api/auth/session - who-am-I check for the frontend gate.
 // Relays dev-bill-tracker's session, then applies this app's email-domain access rule.

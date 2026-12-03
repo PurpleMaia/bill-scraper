@@ -19,7 +19,9 @@ app.use(express.urlencoded({ extended: true }));
 
 // CORS. The frontend is served same-origin by this server, so browser credentialed calls
 // (the auth cookie) need a specific allowed origin + Allow-Credentials — a wildcard origin
-// is rejected by browsers when credentials are included. APP_URL is this app's own origin.
+// is rejected by browsers when credentials are included. APP_URL is the BILL-TRACKER's origin
+// (email links and the auth broker target APP_URL/api), not this app's: never set it to this
+// app's own URL, or sign-in would broker to itself (authBroker.js fails fast with 508 if so).
 // NOTE: CORS only constrains browsers; it does not restrict server-to-server callers.
 const ALLOWED_ORIGIN = process.env.APP_URL || '';
 app.use((req, res, next) => {
