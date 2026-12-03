@@ -50,6 +50,7 @@ export async function startScraping(url, options = {}) {
   let individualSuccessCount = 0;
   let individualFailCount = 0;
   const individualFailures = []; // per-bill failure details for alerting
+  let individualSkippedCount = 0; // archived bills: nothing to scrape, not a failure
   const statusChanges = []; // notifiable status/dead changes collected this run
   const startTime = Date.now(); // function-scoped so the catch block can compute duration too
 
@@ -84,6 +85,8 @@ export async function startScraping(url, options = {}) {
         if (result.status === 'fulfilled' && result.value) {
           individualBillsData.push(result.value);
           individualSuccessCount++;
+        } else if (result.status === 'rejected' && result.reason?.code === 'BILL_ARCHIVED') {
+          individualSkippedCount++;
         } else {
           individualFailCount++;
           const reason = result.status === 'rejected'
@@ -105,7 +108,8 @@ export async function startScraping(url, options = {}) {
     const durationMin = ((endTime - startTime) / 1000 / 60).toFixed(1);
 
     const statsMessage = `Scraped ${billCount} bills, ${individualSuccessCount}/${billIds.length} individual pages in ${durationSec}s` +
-      (individualFailCount > 0 ? ` (${individualFailCount} individual failures)` : '');
+      (individualFailCount > 0 ? ` (${individualFailCount} individual failures)` : '') +
+      (individualSkippedCount > 0 ? ` (${individualSkippedCount} archived, skipped)` : '');
     console.log(`[STATS] ${statsMessage}`);
     if (recordStats) await updateScrapingStats(billIds.length, true, individualFailCount > 0 ? `${individualFailCount} individual scrape failures` : null);
 

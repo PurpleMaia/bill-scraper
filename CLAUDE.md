@@ -49,7 +49,9 @@ Set in `.env` (present only in the main checkout — **fresh git worktrees have 
 run `npm install` and copy `.env`**). Keys: `DATABASE_URL`, `OPENAI_API_KEY` / `OPENAI_BASE_URL`
 (food-related classifier only), `RESEND_API_KEY` + `EMAIL_FROM` (user-facing digests) + `ALERT_EMAIL`/`ALERT_FROM` (ops alerts),
 `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY`, `APP_URL`, `PORT`, `BILL_TRACKER_API_URL` (optional auth
-broker override; defaults to `APP_URL` + `/api`). The sim/e2e seed and reset scripts refuse to run
+broker override; defaults to `APP_URL` + `/api`). `SCRAPER_SECRET` is required: `/api/*` (except `/auth/*` and
+`/cron-health`) accepts only `Authorization: Bearer <SCRAPER_SECRET>` (the bill-tracker) or a signed-in
+dashboard session (`server/services/auth/apiAuth.js`). The sim/e2e seed and reset scripts refuse to run
 when `NODE_ENV=production` (`server/services/productionGuard.js`).
 
 ## Git & deploy safety (IMPORTANT)

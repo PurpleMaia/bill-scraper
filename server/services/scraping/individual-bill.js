@@ -8,6 +8,7 @@ import { classifyStatusWithLLM as classifyBillStatus } from '../statusClassifier
 import { writeAiStatusAndDerive } from '../derivedStatusService.js';
 import { parseVersionsAndReports, saveVersionsAndReports } from './versions-reports.js';
 import { replaceStatusUpdates } from './status-updates.js';
+import { ScrapeSkipError, isUnusableBillPage } from './page-checks.js';
 import {
   getRandomUserAgent,
   delay,
@@ -33,9 +34,13 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
     // get bill_id for foreign key constraints in later insertions
     const result = await db
       .selectFrom('bills')
-      .select('id')
+      .select(['id', 'archived'])
       .where('bill_url', '=', billClassifier)
       .executeTakeFirst();
+
+    if (result?.archived) {
+      throw new ScrapeSkipError('BILL_ARCHIVED', `Bill ${result.id} is archived; the Capitol no longer serves its page`);
+    }
 
     // if no result, the bill url is new and not in db yet
     if (!result) {
@@ -55,11 +60,19 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
     // get bill_url from passed in billID parameter
     const result = await db
       .selectFrom('bills')
-      .select('bill_url')
+      .select(['bill_url', 'archived'])
       .where('id', '=', billID)
       .executeTakeFirst();
 
-    // console.log('[INDIVIDUAL] found bill url:', result.bill_url)
+    if (!result) {
+      throw new ScrapeSkipError('BILL_UNKNOWN', `No bill with id ${billID}`);
+    }
+    // Archived sessions are no longer served by data.capitol.hawaii.gov, so there is
+    // nothing to scrape; fetching would return the not-found page.
+    if (result.archived) {
+      throw new ScrapeSkipError('BILL_ARCHIVED', `Bill ${billID} is archived; the Capitol no longer serves its page`);
+    }
+
     url = result.bill_url
   }
   
@@ -100,6 +113,14 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
       const billTitle = $('#MainContent_ListView1_measure_titleLabel_0').text().trim();
       const introducers = $('#MainContent_ListView1_introducerLabel_0').text().trim();
       const billNumber = $('#MainContent_LinkButtonMeasure').text().trim().split(' ')[0];
+
+      // The Capitol answers a missing/archived measure with a 200 redirect to its
+      // not-found page. Stop before any write: saving it would blank this bill's fields.
+      const finalUrl = response.request?.res?.responseUrl || updatedUrl;
+      const hasStatusTable = $('#MainContent_GridViewStatus').length > 0;
+      if (isUnusableBillPage({ finalUrl, description, billTitle, hasStatusTable })) {
+        throw new ScrapeSkipError('BILL_PAGE_UNAVAILABLE', `Capitol returned no bill page for ${url} (landed on ${finalUrl})`);
+      }
 
       // If new bill, insert into bills table to get billID for foreign key constraints
       // Should only happen when using URL parameter
@@ -287,6 +308,8 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
 
       return billData;
     } catch (error) {
+      // Not transient: don't retry, and keep the code so callers can tell it apart.
+      if (error instanceof ScrapeSkipError) throw error;
       lastError = error;
       const isTimeout = error?.code === 'ECONNABORTED' || error?.code === 'ETIMEDOUT' ||
         error?.message?.toLowerCase().includes('timeout');
