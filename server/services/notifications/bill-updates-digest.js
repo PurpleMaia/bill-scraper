@@ -6,7 +6,10 @@ import { statusLabel, diffBillState, describeChange } from '../statusChange.js';
 dotenv.config();
 
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
-const ALERT_FROM = process.env.ALERT_FROM || 'Hawaiʻi Bill Tracker <onboarding@resend.dev>';
+// From-address for user-facing email (daily digest, deadline warnings, bill updates).
+// Falls back to ALERT_FROM so existing deployments keep sending until EMAIL_FROM is set;
+// ALERT_FROM itself is for internal cron alerts (cron-alerts.js).
+const EMAIL_FROM = process.env.EMAIL_FROM || process.env.ALERT_FROM || 'Hawaiʻi Bill Tracker <onboarding@resend.dev>';
 const APP_URL = process.env.APP_URL || 'https://foodplus.purplemaia.org';
 
 // The logo is embedded as a CID inline attachment rather than hotlinked. A
@@ -739,7 +742,7 @@ export async function sendDailyDigestEmail(toEmail, items) {
   if (!toEmail || !items?.length) return;
 
   const payload = {
-    from: ALERT_FROM,
+    from: EMAIL_FROM,
     to: [toEmail],
     subject: DAILY_DIGEST_SUBJECT,
     text: buildDailyDigestBody(items),
@@ -874,7 +877,7 @@ export async function sendCurrentStandingsEmail(toEmail, items) {
   if (!toEmail || !items?.length) return;
 
   const payload = {
-    from: ALERT_FROM,
+    from: EMAIL_FROM,
     to: [toEmail],
     subject: CURRENT_STANDINGS_SUBJECT,
     text: buildCurrentStandingsBody(items),
@@ -917,7 +920,7 @@ export async function sendBillUpdateEmail(toEmail, lines, changes) {
   }
 
   const payload = {
-    from: ALERT_FROM,
+    from: EMAIL_FROM,
     to: [toEmail],
     subject: `Hawaiʻi Bill Tracker: ${lines.length} update${lines.length === 1 ? '' : 's'} on bills you follow`,
     text: buildBillUpdateBody(lines),
@@ -970,7 +973,7 @@ export async function sendDeadlineWarningEmail(toEmail, items, { urgent = false 
     `${count} bill${count === 1 ? '' : 's'} you follow`;
 
   const payload = {
-    from: ALERT_FROM,
+    from: EMAIL_FROM,
     to: [toEmail],
     subject,
     text: buildDeadlineWarningBody(items, { urgent }),

@@ -35,7 +35,7 @@ const ROOT = path.resolve(__dirname, '..');
 const SNAPSHOT_PATH = path.join(__dirname, '.send-digest-snapshot.json');
 
 const RESEND_API_KEY = process.env.RESEND_API_KEY;
-const FROM = process.env.ALERT_FROM || 'Hawaiʻi Bill Tracker <onboarding@resend.dev>';
+const FROM = process.env.EMAIL_FROM || process.env.ALERT_FROM || 'Hawaiʻi Bill Tracker <onboarding@resend.dev>';
 const APP_URL = (process.env.APP_URL || 'https://foodplus.purplemaia.org').replace(/\/$/, '');
 const JADEN_EMAIL = 'jaden.kapali@purplemaia.org';
 

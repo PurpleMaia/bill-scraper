@@ -47,7 +47,7 @@ notifications (status digests + deadline warnings).
 
 Set in `.env` (present only in the main checkout — **fresh git worktrees have neither deps nor env;
 run `npm install` and copy `.env`**). Keys: `DATABASE_URL`, `OPENAI_API_KEY` / `OPENAI_BASE_URL`
-(food-related classifier only), `RESEND_API_KEY` + `ALERT_EMAIL`/`ALERT_FROM` (email),
+(food-related classifier only), `RESEND_API_KEY` + `EMAIL_FROM` (user-facing digests) + `ALERT_EMAIL`/`ALERT_FROM` (ops alerts),
 `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY`, `APP_URL`, `PORT`, `BILL_TRACKER_API_URL` (auth
 broker target; defaults to the dev tracker). The sim/e2e seed and reset scripts refuse to run
 when `NODE_ENV=production` (`server/services/productionGuard.js`).

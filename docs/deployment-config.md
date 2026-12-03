@@ -20,7 +20,8 @@ separately, on the production app.
 | `DATABASE_URL` | **Required** | Kysely (`db/kysely/client.js`) | **Different per env** — sandbox and prod must point at their own Postgres/Supabase DBs. Never share. |
 | `RESEND_API_KEY` | Required for email | Notifications (`server/services/notifications/`) | Enables status digests, deadline warnings, and cron/scrape alerts. If unset, email is skipped (logged, non-fatal). |
 | `ALERT_EMAIL` | Recommended | `cron-alerts.js` | Where cron/scrape alerts go. Defaults to `data@purplemaia.org` if unset. **Prod should point at the real ops address, not a personal one.** |
-| `ALERT_FROM` | Optional | notifications | From-address. Defaults to `Food+ Alerts <onboarding@resend.dev>` (a Resend test sender). **Prod should use a verified domain sender**, not the resend.dev default. |
+| `EMAIL_FROM` | Recommended | `bill-updates-digest.js`, `send-digest-all-users.js` | From-address for **user-facing** email (daily digest, deadline warnings, bill updates), e.g. `Hawaiʻi Bill Tracker <updates@your-verified-domain>`. Falls back to `ALERT_FROM`, then the resend.dev test sender. **Must be on the Resend-verified domain.** |
+| `ALERT_FROM` | Optional | `cron-alerts.js` | From-address for **internal** cron/scrape alerts sent to `ALERT_EMAIL`. Defaults to `Food+ Alerts <onboarding@resend.dev>` (a Resend test sender). **Prod should use a verified domain sender**, not the resend.dev default. |
 | `OPENAI_API_KEY` | Required for food classifier | `llmService.js` | Food-related classifier only (NOT the bill-stage classifier, which is deterministic). |
 | `OPENAI_BASE_URL` | Required for food classifier | `llmService.js` | Base URL for the OpenAI-compatible endpoint. |
 | `VLLM` / `LLM` | Required for food classifier | `llmService.js` | Model name (`VLLM` takes precedence over `LLM`). |
@@ -44,6 +45,7 @@ never run them locally with `.env` aimed at the production DB.
 dokku config:set foodplus-dev \
   DATABASE_URL=... \
   RESEND_API_KEY=... \
+  EMAIL_FROM="Hawaiʻi Bill Tracker <updates@your-verified-domain>" \
   ALERT_EMAIL=... \
   OPENAI_API_KEY=... OPENAI_BASE_URL=... VLLM=... \
   VITE_SUPABASE_URL=... VITE_SUPABASE_ANON_KEY=... \
@@ -121,7 +123,7 @@ Do **not** reach for PgBouncer for this. It solves concurrent demand, not leaked
 ## 4. Quick pre-deploy checklist (per app)
 
 - [ ] `DATABASE_URL` set to *this env's* database (not shared across envs)
-- [ ] `RESEND_API_KEY` set; `ALERT_EMAIL` / `ALERT_FROM` point at the right (prod-appropriate) addresses
+- [ ] `RESEND_API_KEY` set; `EMAIL_FROM` (user email) / `ALERT_EMAIL` / `ALERT_FROM` (ops alerts) point at the right (prod-appropriate) addresses
 - [ ] `OPENAI_API_KEY` / `OPENAI_BASE_URL` / `VLLM` set (food classifier)
 - [ ] `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` set (needed at build time)
 - [ ] `APP_URL` overridden on sandbox so email links don't point at prod
