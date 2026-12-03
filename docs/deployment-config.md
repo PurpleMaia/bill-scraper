@@ -22,6 +22,7 @@ separately, on the production app.
 | `ALERT_EMAIL` | Recommended | `cron-alerts.js` | Where cron/scrape alerts go. Defaults to `data@purplemaia.org` if unset. **Prod should point at the real ops address, not a personal one.** |
 | `EMAIL_FROM` | Recommended | `bill-updates-digest.js`, `send-digest-all-users.js` | From-address for **user-facing** email (daily digest, deadline warnings, bill updates), e.g. `Hawaiʻi Bill Tracker <updates@your-verified-domain>`. Falls back to `ALERT_FROM`, then the resend.dev test sender. **Must be on the Resend-verified domain.** |
 | `ALERT_FROM` | Optional | `cron-alerts.js` | From-address for **internal** cron/scrape alerts sent to `ALERT_EMAIL`. Defaults to `Food+ Alerts <onboarding@resend.dev>` (a Resend test sender). **Prod should use a verified domain sender**, not the resend.dev default. |
+| `BETTERSTACK_HEARTBEAT_URL` | Recommended (prod) | `cron-scrape.js` | Better Stack heartbeat URL. Pinged when the daily scrape finishes (`/fail` appended on a crash or when both chambers scrape 0 bills). Unset = no ping. Use a **separate heartbeat per app** so sandbox runs don't mask a missed production run. |
 | `OPENAI_API_KEY` | Required for food classifier | `llmService.js` | Food-related classifier only (NOT the bill-stage classifier, which is deterministic). |
 | `OPENAI_BASE_URL` | Required for food classifier | `llmService.js` | Base URL for the OpenAI-compatible endpoint. |
 | `VLLM` / `LLM` | Required for food classifier | `llmService.js` | Model name (`VLLM` takes precedence over `LLM`). |

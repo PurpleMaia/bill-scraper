@@ -6,6 +6,7 @@ import { reapIdleConnections } from '../db/kysely/connection-health.js';
 import { withRunLock, SCRAPE_LOCK } from '../db/kysely/run-lock.js';
 import { scrapeEachChamber, summarizeChambers } from './services/scraping/chambers.js';
 import { sendDailyDigest } from './services/notificationService.js';
+import { pingHeartbeat } from './services/monitoring/heartbeat.js';
 import { checkApproachingDeadlines, checkTestimonyDeadlines } from './services/notifications/deadline-warnings.js';
 import { fetchLivingNonSim, fetchLivingNonSimWithStatus } from './services/sim/simDeadlineFetchers.js';
 
@@ -13,8 +14,14 @@ import { fetchLivingNonSim, fetchLivingNonSimWithStatus } from './services/sim/s
 // or `npm run scrape:recover`). The lock is taken BEFORE the idle-connection
 // reap, so a run that loses the lock exits without touching anything.
 async function cronScrape() {
-    const { acquired } = await withRunLock(SCRAPE_LOCK, runPipeline);
-    if (!acquired) {
+    const { acquired, result } = await withRunLock(SCRAPE_LOCK, runPipeline);
+    if (acquired) {
+      // Heartbeat: success unless BOTH chambers came back empty (nothing was
+      // scraped). One failed chamber is still a completed run — its details
+      // go out in the alert email. A skipped run sends no ping; the run holding
+      // the lock pings when it finishes, so a stuck run shows up as missed pings.
+      await pingHeartbeat(result?.allFailed ? 'fail' : 'success');
+    } else {
       console.warn('[MAIN] Another scrape is already running; this run was skipped.');
       await sendAlertEmail('Cron run skipped (scrape already running)', [
         `A scheduled scrape at ${new Date().toISOString()} was skipped because another`,
@@ -118,6 +125,8 @@ async function runPipeline() {
         notifyErr?.stack || 'No stack trace available',
       ].join('\n'));
     }
+
+    return { allFailed };
 }
 
 cronScrape().catch(async (error) => {
@@ -131,6 +140,10 @@ cronScrape().catch(async (error) => {
     `Stack trace:`,
     error?.stack || 'No stack trace available',
   ].join('\n'));
+
+  // Opens a Better Stack incident right away — independent of Resend, so a
+  // crash is reported even if the alert email above didn't go out.
+  await pingHeartbeat('fail');
 
   process.exit(1);
 });
