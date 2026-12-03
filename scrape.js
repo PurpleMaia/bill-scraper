@@ -182,11 +182,19 @@ async function dryRun() {
 
 // Shares the deployed cron's run lock, so a recovery run never overlaps the
 // cron (or another recovery run). Dry runs write nothing and skip the lock.
+// Resolves to the process exit code: 1 when the run's stats row couldn't be
+// written, so an operator running scrape:recover doesn't see a false success.
 async function cronScrape() {
-  const { acquired } = await withRunLock(SCRAPE_LOCK, runPipeline);
+  const { acquired, result } = await withRunLock(SCRAPE_LOCK, runPipeline);
   if (!acquired) {
     console.warn('[MAIN] Another scrape (deployed cron or scrape:recover) is already running. Nothing was done; try again once it finishes.');
+    return 0;
   }
+  if (result?.statsRecorded === false) {
+    console.error('[MAIN] Recovery run finished, but its scraping_stats row was NOT recorded. Exiting with status 1.');
+    return 1;
+  }
+  return 0;
 }
 
 async function runPipeline(signal) {
@@ -217,10 +225,20 @@ async function runPipeline(signal) {
 
   // One aggregate scraping_stats row for the whole run (see summarizeChambers).
   // Also covers the data-URL attempt + Playwright fallback, which no longer each write a row.
+  // This is the run's only stats write, so a failure must be visible: alert and
+  // exit non-zero (cronScrape) while still sending the notifications below.
+  let statsRecorded = true;
   try {
     await updateScrapingStats(runStats.billsSaved, runStats.success, runStats.errorMessage);
   } catch (statsErr) {
+    statsRecorded = false;
     console.error('[STATS] Failed to record run stats:', statsErr?.message || statsErr);
+    await sendAlertEmail('Scrape run stats could not be recorded (recovery cron)', [
+      `The recovery scrape at ${new Date().toISOString()} finished, but its scraping_stats row could not be written.`,
+      '/api/cron-health will keep showing the previous run until this is fixed.',
+      '',
+      `Error: ${statsErr?.message || statsErr}`,
+    ].join('\n'));
   }
 
   // Send cron job alert email if there were any errors or individual failures
@@ -284,6 +302,8 @@ async function runPipeline(signal) {
       deadlineErr?.stack || 'No stack trace available',
     ].join('\n'));
   }
+
+  return { statsRecorded };
 }
 
 const DRY_RUN = process.argv.slice(2).includes('--dry-run');
@@ -298,7 +318,7 @@ if (DRY_RUN) {
     });
 } else {
   cronScrape()
-    .then(() => process.exit(0))
+    .then((code) => process.exit(code))
     .catch(async (error) => {
       console.error('Error during recovery cron:', error);
 
