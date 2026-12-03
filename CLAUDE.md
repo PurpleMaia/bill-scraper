@@ -95,7 +95,7 @@ deterministic classifier's ~100% on the labeled/real data.
   floor). Deadline warnings use the public `bill_status`, the stage users see.
 - Before the split, `ai_status` was a stale `'unassigned'` placeholder;
   `scripts/backfill-ai-status.js [--year=N]` (dry run by default, `--apply` to write) fixes that
-  once per session year. 2025 has been backfilled on sandbox.
+  once per session year. 2025 has been backfilled on sandbox and prod (2026-12-02).
 
 **Key files**
 - `server/services/statusClassifier.js` — the pure classifier (`classifyStatus`). No DB, no

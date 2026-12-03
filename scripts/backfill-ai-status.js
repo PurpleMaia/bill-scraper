@@ -10,7 +10,8 @@
  *
  * This sets ai_status to the deterministic classifier's from-scratch answer (exactly what
  * scripts/llm/eval-deterministic.mjs checks against), then recomputes bill_status for every bill
- * whose ai_status changed. Bills no org tracks end up with bill_status === ai_status; org-tracked
+ * whose ai_status or derived public status differs. Bills no org tracks end up with
+ * bill_status === ai_status; org-tracked
  * bills get the consensus-with-floor rule. Sends no email.
  *
  * DRY RUN by default: prints what would change, writes nothing.
@@ -49,7 +50,7 @@ async function main() {
     orgByBill.set(r.bill_id, [...(orgByBill.get(r.bill_id) ?? []), r.bill_status]);
   }
 
-  const aiChanges = [];
+  const toWrite = [];
   let noUpdates = 0;
   for (const b of bills) {
     const updates = await db.selectFrom('status_updates as su')
@@ -61,17 +62,23 @@ async function main() {
     if (updates.length === 0) { noUpdates++; continue; }
 
     const { status } = classifyStatus({ billNumber: b.bill_number, statusUpdates: updates, currentStatus: null });
-    if (!status || status === b.ai_status) continue;
+    const ai = status ?? b.ai_status; // no classification -> keep the stored ai_status
+    if (!ai) continue;
 
+    // Derive for EVERY bill, not only ones whose ai_status changes: a bill can already have the
+    // right ai_status but a public bill_status the old scraper overwrote.
     const orgStatuses = orgByBill.get(b.id) ?? [];
-    const derived = deriveBillStatus(status, orgStatuses);
-    aiChanges.push({ ...b, newAi: status, derived, orgStatuses });
+    const derived = deriveBillStatus(ai, orgStatuses);
+    const aiChanged = ai !== b.ai_status;
+    if (!aiChanged && derived === b.bill_status) continue;
+    toWrite.push({ ...b, newAi: ai, aiChanged, derived, orgStatuses });
   }
 
-  const publicChanges = aiChanges.filter((c) => c.derived !== c.bill_status);
+  const aiChanges = toWrite.filter((c) => c.aiChanged);
+  const publicChanges = toWrite.filter((c) => c.derived !== c.bill_status);
   console.log(`Bills in ${year}: ${bills.length} (${noUpdates} with no status_updates, skipped)`);
   console.log(`ai_status would change: ${aiChanges.length}`);
-  console.log(`public bill_status would change: ${publicChanges.length}`);
+  console.log(`public bill_status would change: ${publicChanges.length} (${publicChanges.length - publicChanges.filter((c) => c.aiChanged).length} public-only repairs)`);
   for (const c of publicChanges.slice(0, 50)) {
     const orgs = c.orgStatuses.length ? ` orgs=[${c.orgStatuses.join(',')}]` : '';
     console.log(`  ${c.bill_number}: bill_status ${c.bill_status} -> ${c.derived} (ai ${c.ai_status} -> ${c.newAi})${orgs}`);
@@ -84,7 +91,7 @@ async function main() {
   }
 
   let written = 0;
-  for (const c of aiChanges) {
+  for (const c of toWrite) {
     // Same locked, atomic write as the scrape; re-reads org statuses under the row lock.
     await writeAiStatusAndDerive(c.id, c.newAi);
     written++;
