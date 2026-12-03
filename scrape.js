@@ -182,13 +182,18 @@ async function dryRun() {
 
 // Shares the deployed cron's run lock, so a recovery run never overlaps the
 // cron (or another recovery run). Dry runs write nothing and skip the lock.
-// Resolves to the process exit code: 1 when the run's stats row couldn't be
+// Resolves to the process exit code: 1 when no chamber produced bills (same
+// rule as the cron's failed heartbeat) or the run's stats row couldn't be
 // written, so an operator running scrape:recover doesn't see a false success.
 async function cronScrape() {
   const { acquired, result } = await withRunLock(SCRAPE_LOCK, runPipeline);
   if (!acquired) {
     console.warn('[MAIN] Another scrape (deployed cron or scrape:recover) is already running. Nothing was done; try again once it finishes.');
     return 0;
+  }
+  if (result?.allFailed) {
+    console.error('[MAIN] Recovery run scraped 0 bills from both chambers. Exiting with status 1.');
+    return 1;
   }
   if (result?.statsRecorded === false) {
     console.error('[MAIN] Recovery run finished, but its scraping_stats row was NOT recorded. Exiting with status 1.');
@@ -303,7 +308,7 @@ async function runPipeline(signal) {
     ].join('\n'));
   }
 
-  return { statsRecorded };
+  return { allFailed, statsRecorded };
 }
 
 const DRY_RUN = process.argv.slice(2).includes('--dry-run');
