@@ -63,9 +63,39 @@ when `NODE_ENV=production` (`server/services/productionGuard.js`).
 
 ## Bill-stage classification — the core custom system
 
-A bill's kanban column (`bills.bill_status`, enum in `server/kanban-columns.js`) is derived by a
-**deterministic pattern-table classifier**. This replaced an LLM classifier that scored ~19% vs the
+A bill's official kanban stage (enum in `server/kanban-columns.js`) is derived by a
+**deterministic pattern-table classifier** and stored in **`bills.ai_status`** (the name is
+historical; no AI is involved). This replaced an LLM classifier that scored ~19% vs the
 deterministic classifier's ~100% on the labeled/real data.
+
+### Status columns (don't mix them up — shared DB with the bill-tracker app)
+
+| Column | Meaning | Written by |
+|---|---|---|
+| `bills.ai_status` | Official stage from the Capitol record; the **floor** of the public status | This scraper (classifier), every scrape |
+| `org_bills.bill_status` | One org's own status for the bill | The bill-tracker, when an org member moves it |
+| `bills.bill_status` | **Public** status: org consensus, never behind `ai_status` | Derived — `recomputeDerivedStatus()` here (after a scrape) and in the tracker (after an org move) |
+
+- **The scraper never writes its classification into `bills.bill_status` directly** — that
+  overwrote org consensus on every scrape. It calls `writeAiStatusAndDerive()`
+  (`server/services/derivedStatusService.js`), which writes `ai_status` and the derived
+  `bill_status` in one transaction with the `bills` row locked (`FOR UPDATE`) before `org_bills`
+  is read. A bill no org tracks gets `bill_status === ai_status`.
+- **Race with org moves:** the lock only serializes against an org move if the tracker's
+  `recomputeDerivedStatus` takes the same `bills` row lock before reading `ai_status`/`org_bills`.
+  Until the tracker does, a scrape and an org move on the same bill at the same moment can still
+  leave a stale `bill_status` (corrected by the next scrape or org move).
+- `server/services/derivedStatus.js` is a **port** of the tracker's `deriveBillStatus`
+  (`bill-tracker/src/lib/bills/derived-status.ts`), including the tracker's own column order. The
+  two must behave identically or the public status flips between scrapes and org moves; change
+  both or neither. `server/tests/derivedStatus.test.js` checks the column order against the
+  sibling repo when it is checked out.
+- The classifier's no-regression guard, follower notifications and dead-bill detection use
+  `ai_status`, never `bill_status` (org moves aren't Capitol news, and must not leak into the
+  floor). Deadline warnings use the public `bill_status`, the stage users see.
+- Before the split, `ai_status` was a stale `'unassigned'` placeholder;
+  `scripts/backfill-ai-status.js [--year=N]` (dry run by default, `--apply` to write) fixes that
+  once per session year. 2025 has been backfilled on sandbox and prod (2026-12-02).
 
 **Key files**
 - `server/services/statusClassifier.js` — the pure classifier (`classifyStatus`). No DB, no
@@ -83,7 +113,7 @@ deterministic classifier's ~100% on the labeled/real data.
    fallback. New/unseen wording is handled by **adding a regex rule + a unit test**, never a model.
    (The separate *food-related* classifier in `server/services/llmService.js` DOES use an LLM —
    that's fine and unrelated.)
-2. **The raw `status_updates` text is the source of truth; stored `bill_status` labels are
+2. **The raw `status_updates` text is the source of truth; stored stage labels are
    suspect.** Many stored labels are old AI output and some are wrong. When the classifier disagrees
    with a stored label, default to trusting the classifier and flag the label — do not "fix" the
    classifier to reproduce a bad label.
@@ -134,8 +164,9 @@ Run and confirm all three (documented in `docs/bill-status-classifier-maintenanc
 
 1. `node --test server/tests/statusClassifier.test.js` — unit tests must pass, and **add a test for
    any new/changed rule**.
-2. `node scripts/llm/eval-deterministic.mjs` — matches stored `bill_status` for classified 2026
-   bills (triage disagreements: classifier-correct-vs-stale-label vs a real bug).
+2. `node scripts/llm/eval-deterministic.mjs` — matches stored `ai_status` for classified 2026
+   bills (triage disagreements: classifier-correct-vs-stale-label vs a real bug). It compares
+   `ai_status`, not `bill_status`, because `bill_status` carries org consensus.
 3. `node scripts/llm/audit-unmatched.mjs [--year N | --all]` — report unmatched line-shapes; a
    meaningful new shape should become a rule.
 

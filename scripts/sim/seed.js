@@ -22,6 +22,7 @@ import { COMMITTEES, ROSTER } from '../../server/services/sim/scenarios.js';
 import { sentinelUrl } from '../../server/services/sim/simRunner.js';
 import { buildBillLog } from '../../server/services/sim/simEngine.js';
 import { classifyStatusWithLLM } from '../../server/services/statusClassifierService.js';
+import { writeAiStatusAndDerive } from '../../server/services/derivedStatusService.js';
 import { resolveSimUser, resolveSimUserByEmail, ensureFollow } from '../../server/services/sim/simUsers.js';
 import { seedSimCommittees } from './seed-committees.js';
 import { assertNotProduction } from '../../server/services/productionGuard.js';
@@ -79,6 +80,7 @@ async function main() {
       committee_assignment: COMMITTEES.origin,
       description: bill.description ?? 'sim week',
       current_status_string: '',
+      ai_status: null,
       bill_status: null,
       dead: false,
       archived: false,
@@ -133,16 +135,12 @@ async function main() {
       ).execute();
     }
     const stage = await classifyStatusWithLLM(billId);
-    await db.updateTable('bills')
-      .set({
-        bill_status: stage,
-        dead: false,
-        committee_assignment: COMMITTEES.origin,
-        current_status_string: updates[0]?.statustext ?? '',
-        updated_at: new Date(),
-      })
-      .where('id', '=', billId)
-      .execute();
+    // ai_status + the derived public bill_status, atomically (same path as the scrape).
+    await writeAiStatusAndDerive(billId, stage, {
+      dead: false,
+      committee_assignment: COMMITTEES.origin,
+      current_status_string: updates[0]?.statustext ?? '',
+    });
     console.log(`  ${bill.simId} ${bill.billNumber}: ${stage}`);
   }
   console.log('\nNext: node scripts/sim/run-day.js --date=2026-09-14  (advance to day 1)');

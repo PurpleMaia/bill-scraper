@@ -1,5 +1,6 @@
 import { db } from '../../db/kysely/client.js';
 import { classifyStatusWithDebug } from './statusClassifierService.js';
+import { writeAiStatusAndDerive } from './derivedStatusService.js';
 import { computeChange, describeChange } from './statusChange.js';
 import { sendBillUpdateEmail, sendDeadlineWarningEmail } from './notifications/bill-updates-digest.js';
 import { computeDeadlineWarning, sendDeadlineWarnings, daysUntil, tierForDaysLeft } from './notifications/deadline-warnings.js';
@@ -43,8 +44,8 @@ export async function seedBefore(fixtureId) {
   const url = sentinelUrl(fixtureId);
   const before = fixture.before;
 
-  // Upsert the throwaway bill row (find by sentinel url, else insert). bill_status reset to null
-  // so the "before" classification starts from a clean baseline each run.
+  // Upsert the throwaway bill row (find by sentinel url, else insert). ai_status/bill_status reset
+  // to null so the "before" classification starts from a clean baseline each run.
   const existing = await db.selectFrom('bills').select('id').where('bill_url', '=', url).executeTakeFirst();
   let billId;
   const billValues = {
@@ -53,6 +54,7 @@ export async function seedBefore(fixtureId) {
     bill_title: fixture.billTitle ?? null,
     description: 'classifier test harness',
     current_status_string: newestText(before.statusLog),
+    ai_status: null,
     bill_status: null,
     updated_at: new Date(),
   };
@@ -72,8 +74,9 @@ export async function seedBefore(fixtureId) {
   const debug = await classifyStatusWithDebug(billId);
 
   // Persist the before result so the "after" step's forward-progression guard has a baseline.
+  // Same write path as the scrape: ai_status, then the derived public bill_status.
   if (debug.finalStatus) {
-    await db.updateTable('bills').set({ bill_status: debug.finalStatus }).where('id', '=', billId).execute();
+    await writeAiStatusAndDerive(billId, debug.finalStatus);
   }
 
   return {
@@ -88,7 +91,7 @@ export async function seedBefore(fixtureId) {
 
 /**
  * Inject the fixture's new status update into the throwaway bill, re-classify, write the new
- * bill_status, and fire the change-notification email to the supplied address.
+ * ai_status (+ derived bill_status), and fire the change-notification email to the supplied address.
  * @param {string} fixtureId
  * @param {string} email recipient for the notification
  * @returns {Promise<object>}
@@ -99,13 +102,13 @@ export async function injectAfter(fixtureId, email) {
 
   const url = sentinelUrl(fixtureId);
   const bill = await db.selectFrom('bills')
-    .select(['id', 'bill_status', 'bill_number', 'bill_title'])
+    .select(['id', 'ai_status', 'bill_number', 'bill_title'])
     .where('bill_url', '=', url)
     .executeTakeFirst();
   if (!bill) throw new Error(`Run "Before" first — no harness bill for fixture ${fixtureId}`);
 
   const after = fixture.after;
-  const oldStatus = bill.bill_status ?? null;
+  const oldStatus = bill.ai_status ?? null;
 
   // Swap to the "after" status log (includes the newUpdate row) and update the raw status string.
   await replaceStatusUpdates(bill.id, after.statusLog);
@@ -118,7 +121,7 @@ export async function injectAfter(fixtureId, email) {
   const newStatus = debug.finalStatus ?? null;
 
   if (newStatus) {
-    await db.updateTable('bills').set({ bill_status: newStatus }).where('id', '=', bill.id).execute();
+    await writeAiStatusAndDerive(bill.id, newStatus);
   }
 
   // Build the change line exactly as the scrape→notify path does, then send the email.

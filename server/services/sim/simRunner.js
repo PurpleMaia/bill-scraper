@@ -5,7 +5,7 @@
  *   1. reads the contact flag (JSON file) and latest testimony stance (DB),
  *   2. builds the cumulative status log with the pure engine,
  *   3. replaces the bill's status_updates (delete-then-insert),
- *   4. runs the REAL deterministic classifier and writes bill_status,
+ *   4. runs the REAL deterministic classifier, writes ai_status and recomputes bill_status,
  *   5. sets `dead` from the explicit-deferral check ONLY (never the real
  *      deadline path — sim dates are after all real session deadlines, spec §6),
  *   6. returns a statusChanges[] compatible with sendStatusChangeNotifications.
@@ -16,6 +16,7 @@
 
 import { db } from '../../../db/kysely/client.js';
 import { classifyStatusWithLLM } from '../statusClassifierService.js';
+import { writeAiStatusAndDerive } from '../derivedStatusService.js';
 import { isExplicitlyDeferred } from '../dead-bill.js';
 import { computeChange } from '../statusChange.js';
 import { buildBillLog, normalizeStance } from './simEngine.js';
@@ -100,7 +101,7 @@ export async function runSimDay(dateStr) {
       const url = sentinelUrl(bill.simId);
       const row = await db
         .selectFrom('bills')
-        .select(['id', 'bill_status', 'bill_number', 'bill_title', 'dead'])
+        .select(['id', 'ai_status', 'bill_number', 'bill_title', 'dead'])
         .where('bill_url', '=', url)
         .executeTakeFirst();
       if (!row) {
@@ -114,7 +115,9 @@ export async function runSimDay(dateStr) {
       const { updates, dead: engineDead, committee } = buildBillLog(bill, simDay, { contacted, stance });
       await replaceStatusUpdates(row.id, updates);
 
-      const oldStatus = row.bill_status ?? null;
+      // Official stage (ai_status), as in the real scrape: bill_status is the public status and
+      // carries testers' org moves, which the sim must not overwrite.
+      const oldStatus = row.ai_status ?? null;
       const oldDead = row.dead ?? false;
 
       // Real deterministic classifier (read-only) -> new stage.
@@ -128,16 +131,12 @@ export async function runSimDay(dateStr) {
       // are after all real session deadlines, spec §6).
       const newDead = engineDead || isExplicitlyDeferred(updates);
 
-      await db.updateTable('bills')
-        .set({
-          bill_status: newStatus,
-          dead: newDead,
-          committee_assignment: committee,
-          current_status_string: updates[0]?.statustext ?? null,
-          updated_at: new Date(),
-        })
-        .where('id', '=', row.id)
-        .execute();
+      // ai_status + the derived public bill_status, atomically (same as the scrape path).
+      await writeAiStatusAndDerive(row.id, newStatus, {
+        dead: newDead,
+        committee_assignment: committee,
+        current_status_string: updates[0]?.statustext ?? null,
+      });
 
       const change = computeChange({
         billId: row.id,

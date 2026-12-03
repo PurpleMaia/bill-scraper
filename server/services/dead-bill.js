@@ -466,14 +466,17 @@ export function isBillDead(bill, statusUpdates, deadlines, today) {
  */
 export async function checkAndUpdateDeadStatus(billID, billNumber, committeeAssignment, updates) {
   try {
-    // Get the bill's current bill_status and dead flag from the DB
+    // Deadness is a Capitol fact, so judge it on the OFFICIAL stage (ai_status), not the public
+    // bills.bill_status (org consensus, which an org move can push ahead of the record). Falls
+    // back to bill_status for a bill that has no ai_status yet.
     const bill = await db
       .selectFrom('bills')
-      .select(['bill_status', 'dead'])
+      .select(['ai_status', 'bill_status', 'dead'])
       .where('id', '=', billID)
       .executeTakeFirst();
 
-    if (!bill || !bill.bill_status) {
+    const officialStatus = bill?.ai_status ?? bill?.bill_status;
+    if (!bill || !officialStatus) {
       return { dead: false, changed: false };
     }
 
@@ -482,7 +485,7 @@ export async function checkAndUpdateDeadStatus(billID, billNumber, committeeAssi
     const result = isBillDead(
       {
         bill_number: billNumber,
-        bill_status: bill.bill_status,
+        bill_status: officialStatus,
         committee_assignment: committeeAssignment,
       },
       updates.map(u => ({ statustext: u.statustext, date: u.date, chamber: u.chamber })),

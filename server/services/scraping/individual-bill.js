@@ -5,6 +5,7 @@ import { checkAndUpdateDeadStatus } from '../dead-bill.js';
 import { computeChange } from '../statusChange.js';
 // Deterministic pattern-table classifier (kept the export name for back-compat).
 import { classifyStatusWithLLM as classifyBillStatus } from '../statusClassifierService.js';
+import { writeAiStatusAndDerive } from '../derivedStatusService.js';
 import { parseVersionsAndReports, saveVersionsAndReports } from './versions-reports.js';
 import { replaceStatusUpdates } from './status-updates.js';
 import {
@@ -118,7 +119,7 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
         console.log('[INDIVIDUAL] New bill inserted with ID:', newBillId.id)
         billID = newBillId.id
         newBill = false; // only insert once even if we somehow retry past this point
-        insertedNewBill = true; // ensure bill_status gets classified below
+        insertedNewBill = true; // ensure ai_status gets classified below
       }
 
       // extract status updates
@@ -174,7 +175,7 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
       try {
         priorRow = await db
           .selectFrom('bills')
-          .select(['current_status_string', 'dead', 'bill_title', 'bill_status'])
+          .select(['current_status_string', 'dead', 'bill_title', 'ai_status'])
           .where('id', '=', billID)
           .executeTakeFirst();
       } catch (err) {
@@ -182,7 +183,10 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
       }
       const priorStatus = priorRow?.current_status_string ?? null;
       const priorDead = priorRow?.dead ?? false;
-      const priorBillStatus = priorRow?.bill_status ?? null;
+      // The scraper's own last classification. NOT bills.bill_status: that is the public status,
+      // derived from ai_status + org consensus (derivedStatus.js), and the scraper must not
+      // overwrite it with its own classification.
+      const priorAiStatus = priorRow?.ai_status ?? null;
 
       // Guard against a transient empty scrape overwriting the stored baseline.
       const hasStatus = !!currentStatus && currentStatus.trim().length > 0;
@@ -194,63 +198,74 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
         introducer: introducers,
         updated_at: new Date(),
       };
-      if (hasStatus) billUpdate.current_status_string = currentStatus;
+      // Reclassify when: this is a brand-new bill, the raw status text changed since last run, OR
+      // ai_status is still null/'unassigned'. That last condition lets bills whose text has gone
+      // static (e.g. after sine die) still get classified, and backfills ai_status on the first
+      // scrape that reaches each bill.
+      const isBrandNew = isNewBill || insertedNewBill;
+      const isUnclassified = !priorAiStatus || priorAiStatus === 'unassigned';
+      const shouldClassify = hasStatus && (isBrandNew || priorStatus !== currentStatus || isUnclassified);
+      // current_status_string doubles as the "already classified this text" marker. When we're
+      // about to classify, it is written in the SAME transaction as ai_status/bill_status (below),
+      // so a failed classify/derive leaves the old text in place and the next scrape retries.
+      if (hasStatus && !shouldClassify) billUpdate.current_status_string = currentStatus;
       await db.updateTable('bills')
         .set(billUpdate)
         .where('id', '=', billID)
         .execute();
       console.log('[INDIVIDUAL] Bill data updated', billID);
 
-      // Derive the kanban bill_status (deterministic pattern-table classifier) BEFORE the dead
-      // check, since checkAndUpdateDeadStatus reads bills.bill_status. Runs after updates + bill
-      // row are persisted (the classifier reads status_updates and the bills row).
-      //
-      // Reclassify when: this is a brand-new bill, the raw status text changed since last run, OR
-      // the stored bill_status is still the default 'unassigned'. That last condition lets bills
-      // whose text has gone static (e.g. after sine die) still get classified out of the default —
-      // gating purely on text-changed left ~2900 bills frozen at 'unassigned'.
+      // Classify the official kanban stage into bills.ai_status (deterministic pattern-table
+      // classifier), then recompute the PUBLIC bills.bill_status from ai_status + every org's
+      // org_bills status (derivedStatus.js, same algorithm as the bill-tracker), in one
+      // transaction with the bills row locked (writeAiStatusAndDerive). The scraper never writes
+      // its classification straight into bill_status: that would overwrite org consensus on every
+      // scrape. A bill no org tracks ends up with bill_status === ai_status, as before.
+      // Both happen BEFORE the dead check, which reads the fresh ai_status.
       // Isolated try/catch: a classification failure must not fail the HTTP scrape.
-      const isBrandNew = isNewBill || insertedNewBill;
-      const isUnclassified = !priorBillStatus || priorBillStatus === 'unassigned';
-      // Hoisted so the change record below can compare the freshly-derived kanban stage
-      // against priorBillStatus. Null when we didn't reclassify this run (stage unchanged).
-      let newBillStatus = null;
-      if (hasStatus && (isBrandNew || priorStatus !== currentStatus || isUnclassified)) {
+      // Hoisted so the change record below can compare the fresh classification against
+      // priorAiStatus. Null when we didn't reclassify this run (stage unchanged).
+      let newAiStatus = null;
+      if (shouldClassify) {
         try {
           console.log(`[STATUS] Classifying ${billNumber} (new=${isBrandNew}, textChanged=${priorStatus !== currentStatus}, wasUnassigned=${isUnclassified})...`);
-          newBillStatus = await classifyBillStatus(billID);
-          if (newBillStatus) {
-            await db.updateTable('bills')
-              .set({ bill_status: newBillStatus })
-              .where('id', '=', billID)
-              .execute();
-            console.log(`[STATUS] ${billNumber} bill_status set to "${newBillStatus}"`);
+          newAiStatus = await classifyBillStatus(billID);
+          // A null classification still records the text (and re-derives against the stored
+          // ai_status): there is nothing to retry until the text changes.
+          const derived = await writeAiStatusAndDerive(billID, newAiStatus, { current_status_string: currentStatus });
+          if (newAiStatus) {
+            console.log(`[STATUS] ${billNumber} ai_status="${newAiStatus}", public bill_status="${derived?.derived}" (${derived?.orgStatuses.length ?? 0} org status(es))`);
           } else {
-            console.warn(`[STATUS] ${billNumber}: no usable classification, bill_status left unchanged`);
+            console.warn(`[STATUS] ${billNumber}: no usable classification, ai_status left unchanged`);
           }
         } catch (err) {
-          console.error(`[STATUS] Failed to classify bill_status for ${billNumber}:`, err?.message || err);
+          newAiStatus = null; // nothing was written; don't report a stage change
+          console.error(`[STATUS] Failed to classify/derive status for ${billNumber} (will retry next scrape):`, err?.message || err);
         }
       }
 
       // check if the bill is dead after saving updates + classifying (returns whether dead flipped).
-      // Runs AFTER classification so it reads the freshly-derived bill_status, not last run's value.
+      // Runs AFTER the classify so it reads the fresh ai_status, not last run's value.
       const deadResult = await checkAndUpdateDeadStatus(billID, billNumber, committeeAssignment, updates);
 
       // Record a notifiable change for end-of-run follower notifications. Detection keys on
-      // the KANBAN bill_status (the deterministic stage), NOT the raw current_status_string —
-      // so we only notify on a real stage move (introduced→scheduled1), not on every wording
-      // tweak in the Capitol text. The raw text rides along as `raw_status` for display detail.
-      // `effectiveBillStatus` = the stage after this run: the fresh classification if we
+      // the OFFICIAL kanban stage (ai_status), NOT the raw current_status_string (so wording
+      // tweaks don't notify) and NOT the public bill_status (org moves aren't Capitol news; the
+      // digest describes what happened at the Legislature, with the raw line as `raw_status`).
+      // `effectiveAiStatus` = the stage after this run: the fresh classification if we
       // reclassified, else the unchanged prior stage. Skipped for brand-new bills (no baseline).
+      // A bill whose prior ai_status is null or 'unassigned' has no baseline either: before the
+      // ai_status/bill_status split, ai_status was 'unassigned' on nearly every 2026 bill, so
+      // treating that as a real stage would notify "Not Assigned -> X" on every followed bill
+      // on the first post-split scrape. Only a dead flip is reported for such a bill.
       if (statusChanges && priorRow && !isNewBill && hasStatus) {
-        const effectiveBillStatus = newBillStatus ?? priorBillStatus;
+        const effectiveAiStatus = newAiStatus ?? priorAiStatus;
         const change = computeChange({
           billId: billID,
           billNumber,
           billTitle: billTitle,
-          oldStatus: priorBillStatus,
-          newStatus: effectiveBillStatus,
+          oldStatus: isUnclassified ? effectiveAiStatus : priorAiStatus,
+          newStatus: effectiveAiStatus,
           oldDead: priorDead,
           newDead: deadResult.dead,
         });
