@@ -16,30 +16,28 @@ import { classifyStatus } from './statusClassifier.js';
 /**
  * Fetch a bill's row + its status_updates (newest first) for the classifier.
  * @param {string} billId
- * @returns {Promise<{ bill: any, statusUpdates: Array<{chamber:string,date:string,statustext:string}> } | null>}
+ * @returns {Promise<{ bill: any, statusUpdates: Array<{chamber:string,date:string,statustext:string}> }>}
+ * @throws on a DB error
  */
 async function fetchBillContext(billId) {
-    try {
-        const bill = await db.selectFrom('bills')
-            // ai_status, NOT bill_status: the prior/guard status must be the scraper's own last
-            // classification. bill_status is the public status and may carry org consensus
-            // (derivedStatus.js); feeding it in would leak org moves into ai_status.
-            .select(['bill_number', 'committee_assignment', 'ai_status'])
-            .where('id', '=', billId)
-            .executeTakeFirst();
+    // No try/catch: a DB error must reach the caller. Swallowing it into a null classification
+    // made the scrape record the status text as processed, so the bill was never retried.
+    const bill = await db.selectFrom('bills')
+        // ai_status, NOT bill_status: the prior/guard status must be the scraper's own last
+        // classification. bill_status is the public status and may carry org consensus
+        // (derivedStatus.js); feeding it in would leak org moves into ai_status.
+        .select(['bill_number', 'committee_assignment', 'ai_status'])
+        .where('id', '=', billId)
+        .executeTakeFirst();
 
-        const statusUpdates = await db.selectFrom('status_updates as su')
-            .select(['chamber', 'date', 'statustext'])
-            .where('bill_id', '=', billId)
-            .orderBy(sql`cast(su.date as date)`, 'desc')
-            .orderBy('statustext', 'asc') // stable tiebreaker for same-date rows
-            .execute();
+    const statusUpdates = await db.selectFrom('status_updates as su')
+        .select(['chamber', 'date', 'statustext'])
+        .where('bill_id', '=', billId)
+        .orderBy(sql`cast(su.date as date)`, 'desc')
+        .orderBy('statustext', 'asc') // stable tiebreaker for same-date rows
+        .execute();
 
-        return { bill, statusUpdates };
-    } catch (error) {
-        console.log('[STATUS] Error fetching bill status context:', error);
-        return null;
-    }
+    return { bill, statusUpdates };
 }
 
 /**
@@ -48,7 +46,8 @@ async function fetchBillContext(billId) {
  * committee-order / both-chambers context and enforces no-backward-regression against the bill's
  * previous ai_status), and returns the resulting enum.
  * @param {string} billId
- * @returns {Promise<string|null>} a BillStatus id, or null on failure / no classification
+ * @returns {Promise<string|null>} a BillStatus id, or null when there is no classification
+ *   (no status_updates / nothing matched). Throws on a DB error so callers can retry.
  */
 export async function classifyStatusWithLLM(billId) {
     const { finalStatus } = await classifyCore(billId);
@@ -92,10 +91,7 @@ async function classifyCore(billId) {
         guardApplied: false, finalStatus: null, unmatched: [], dead: false, note: null,
     };
 
-    const ctx = await fetchBillContext(billId);
-    if (!ctx) return { ...base, note: 'Failed to fetch bill status context' };
-
-    const { bill, statusUpdates } = ctx;
+    const { bill, statusUpdates } = await fetchBillContext(billId);
     base.priorStatus = bill?.ai_status ?? null;
 
     if (!statusUpdates || statusUpdates.length === 0) {

@@ -113,7 +113,7 @@ deterministic classifier's ~100% on the labeled/real data.
    fallback. New/unseen wording is handled by **adding a regex rule + a unit test**, never a model.
    (The separate *food-related* classifier in `server/services/llmService.js` DOES use an LLM —
    that's fine and unrelated.)
-2. **The raw `status_updates` text is the source of truth; stored `bill_status` labels are
+2. **The raw `status_updates` text is the source of truth; stored stage labels are
    suspect.** Many stored labels are old AI output and some are wrong. When the classifier disagrees
    with a stored label, default to trusting the classifier and flag the label — do not "fix" the
    classifier to reproduce a bad label.
@@ -164,9 +164,9 @@ Run and confirm all three (documented in `docs/bill-status-classifier-maintenanc
 
 1. `node --test server/tests/statusClassifier.test.js` — unit tests must pass, and **add a test for
    any new/changed rule**.
-2. `node scripts/llm/eval-deterministic.mjs` — matches stored `bill_status` for classified 2026
-   bills (triage disagreements: classifier-correct-vs-stale-label vs a real bug). An org-tracked
-   bill can legitimately differ here: its `bill_status` is org consensus, not the classifier.
+2. `node scripts/llm/eval-deterministic.mjs` — matches stored `ai_status` for classified 2026
+   bills (triage disagreements: classifier-correct-vs-stale-label vs a real bug). It compares
+   `ai_status`, not `bill_status`, because `bill_status` carries org consensus.
 3. `node scripts/llm/audit-unmatched.mjs [--year N | --all]` — report unmatched line-shapes; a
    meaningful new shape should become a rule.
 

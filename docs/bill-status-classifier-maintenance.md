@@ -19,7 +19,7 @@ doc is the loop that keeps the rules complete.
 | Command | What it does |
 |---|---|
 | `node --test server/tests/statusClassifier.test.js` | Unit tests — one per rule + edge cases. **Run after any rule change.** |
-| `node scripts/llm/eval-deterministic.mjs` | Integration eval vs stored `bill_status` for the current session (2026). The regression gate. |
+| `node scripts/llm/eval-deterministic.mjs` | Integration eval vs stored `ai_status` (the official stage) for the current session (2026). The regression gate. |
 | `node scripts/llm/audit-unmatched.mjs [--year N \| --all]` | **The maintenance driver.** Lists (a) unmatched line-shapes = candidates for new rules, and (b) classification disagreements to triage. |
 | `node scripts/llm/mine-phrasings.mjs` | Full frequency catalog of newest-line shapes (for authoring rules from real data). |
 
