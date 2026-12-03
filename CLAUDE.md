@@ -77,9 +77,14 @@ deterministic classifier's ~100% on the labeled/real data.
 | `bills.bill_status` | **Public** status: org consensus, never behind `ai_status` | Derived — `recomputeDerivedStatus()` here (after a scrape) and in the tracker (after an org move) |
 
 - **The scraper never writes its classification into `bills.bill_status` directly** — that
-  overwrote org consensus on every scrape. It writes `ai_status`, then calls
-  `recomputeDerivedStatus()` (`server/services/derivedStatusService.js`). A bill no org tracks gets
-  `bill_status === ai_status`.
+  overwrote org consensus on every scrape. It calls `writeAiStatusAndDerive()`
+  (`server/services/derivedStatusService.js`), which writes `ai_status` and the derived
+  `bill_status` in one transaction with the `bills` row locked (`FOR UPDATE`) before `org_bills`
+  is read. A bill no org tracks gets `bill_status === ai_status`.
+- **Race with org moves:** the lock only serializes against an org move if the tracker's
+  `recomputeDerivedStatus` takes the same `bills` row lock before reading `ai_status`/`org_bills`.
+  Until the tracker does, a scrape and an org move on the same bill at the same moment can still
+  leave a stale `bill_status` (corrected by the next scrape or org move).
 - `server/services/derivedStatus.js` is a **port** of the tracker's `deriveBillStatus`
   (`bill-tracker/src/lib/bills/derived-status.ts`), including the tracker's own column order. The
   two must behave identically or the public status flips between scrapes and org moves; change
@@ -87,8 +92,9 @@ deterministic classifier's ~100% on the labeled/real data.
   sibling repo when it is checked out.
 - The classifier's no-regression guard and follower notifications use the previous `ai_status`,
   never `bill_status` (org moves aren't Capitol news, and must not leak into the floor).
-- Before the split, `ai_status` was a stale `'unassigned'` placeholder on 2026 bills;
-  `scripts/backfill-ai-status.js` (dry run by default, `--apply` to write) fixes that once.
+- Before the split, `ai_status` was a stale `'unassigned'` placeholder;
+  `scripts/backfill-ai-status.js [--year=N]` (dry run by default, `--apply` to write) fixes that
+  once per session year. 2025 has been backfilled on sandbox.
 
 **Key files**
 - `server/services/statusClassifier.js` — the pure classifier (`classifyStatus`). No DB, no

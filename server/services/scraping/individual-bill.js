@@ -5,7 +5,7 @@ import { checkAndUpdateDeadStatus } from '../dead-bill.js';
 import { computeChange } from '../statusChange.js';
 // Deterministic pattern-table classifier (kept the export name for back-compat).
 import { classifyStatusWithLLM as classifyBillStatus } from '../statusClassifierService.js';
-import { recomputeDerivedStatus } from '../derivedStatusService.js';
+import { writeAiStatusAndDerive } from '../derivedStatusService.js';
 import { parseVersionsAndReports, saveVersionsAndReports } from './versions-reports.js';
 import {
   getRandomUserAgent,
@@ -197,7 +197,17 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
         introducer: introducers,
         updated_at: new Date(),
       };
-      if (hasStatus) billUpdate.current_status_string = currentStatus;
+      // Reclassify when: this is a brand-new bill, the raw status text changed since last run, OR
+      // ai_status is still null/'unassigned'. That last condition lets bills whose text has gone
+      // static (e.g. after sine die) still get classified, and backfills ai_status on the first
+      // scrape that reaches each bill.
+      const isBrandNew = isNewBill || insertedNewBill;
+      const isUnclassified = !priorAiStatus || priorAiStatus === 'unassigned';
+      const shouldClassify = hasStatus && (isBrandNew || priorStatus !== currentStatus || isUnclassified);
+      // current_status_string doubles as the "already classified this text" marker. When we're
+      // about to classify, it is written in the SAME transaction as ai_status/bill_status (below),
+      // so a failed classify/derive leaves the old text in place and the next scrape retries.
+      if (hasStatus && !shouldClassify) billUpdate.current_status_string = currentStatus;
       await db.updateTable('bills')
         .set(billUpdate)
         .where('id', '=', billID)
@@ -206,37 +216,30 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
 
       // Classify the official kanban stage into bills.ai_status (deterministic pattern-table
       // classifier), then recompute the PUBLIC bills.bill_status from ai_status + every org's
-      // org_bills status (derivedStatus.js, same algorithm as the bill-tracker). The scraper never
-      // writes its classification straight into bill_status: that would overwrite org consensus
-      // on every scrape. A bill no org tracks ends up with bill_status === ai_status, as before.
+      // org_bills status (derivedStatus.js, same algorithm as the bill-tracker), in one
+      // transaction with the bills row locked (writeAiStatusAndDerive). The scraper never writes
+      // its classification straight into bill_status: that would overwrite org consensus on every
+      // scrape. A bill no org tracks ends up with bill_status === ai_status, as before.
       // Both happen BEFORE the dead check, which reads bills.bill_status.
-      //
-      // Reclassify when: this is a brand-new bill, the raw status text changed since last run, OR
-      // ai_status is still null/'unassigned'. That last condition lets bills whose text has gone
-      // static (e.g. after sine die) still get classified, and backfills ai_status (NULL on most
-      // rows before the ai_status/bill_status split) on the first scrape that reaches each bill.
       // Isolated try/catch: a classification failure must not fail the HTTP scrape.
-      const isBrandNew = isNewBill || insertedNewBill;
-      const isUnclassified = !priorAiStatus || priorAiStatus === 'unassigned';
       // Hoisted so the change record below can compare the fresh classification against
       // priorAiStatus. Null when we didn't reclassify this run (stage unchanged).
       let newAiStatus = null;
-      if (hasStatus && (isBrandNew || priorStatus !== currentStatus || isUnclassified)) {
+      if (shouldClassify) {
         try {
           console.log(`[STATUS] Classifying ${billNumber} (new=${isBrandNew}, textChanged=${priorStatus !== currentStatus}, wasUnassigned=${isUnclassified})...`);
           newAiStatus = await classifyBillStatus(billID);
+          // A null classification still records the text (and re-derives against the stored
+          // ai_status): there is nothing to retry until the text changes.
+          const derived = await writeAiStatusAndDerive(billID, newAiStatus, { current_status_string: currentStatus });
           if (newAiStatus) {
-            await db.updateTable('bills')
-              .set({ ai_status: newAiStatus })
-              .where('id', '=', billID)
-              .execute();
-            const derived = await recomputeDerivedStatus(billID);
             console.log(`[STATUS] ${billNumber} ai_status="${newAiStatus}", public bill_status="${derived?.derived}" (${derived?.orgStatuses.length ?? 0} org status(es))`);
           } else {
-            console.warn(`[STATUS] ${billNumber}: no usable classification, ai_status/bill_status left unchanged`);
+            console.warn(`[STATUS] ${billNumber}: no usable classification, ai_status left unchanged`);
           }
         } catch (err) {
-          console.error(`[STATUS] Failed to classify/derive status for ${billNumber}:`, err?.message || err);
+          newAiStatus = null; // nothing was written; don't report a stage change
+          console.error(`[STATUS] Failed to classify/derive status for ${billNumber} (will retry next scrape):`, err?.message || err);
         }
       }
 

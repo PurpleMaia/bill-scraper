@@ -1,6 +1,6 @@
 import { db } from '../../db/kysely/client.js';
 import { classifyStatusWithDebug } from './statusClassifierService.js';
-import { recomputeDerivedStatus } from './derivedStatusService.js';
+import { writeAiStatusAndDerive } from './derivedStatusService.js';
 import { computeChange, describeChange } from './statusChange.js';
 import { sendBillUpdateEmail, sendDeadlineWarningEmail } from './notifications/bill-updates-digest.js';
 import { computeDeadlineWarning, sendDeadlineWarnings, daysUntil, tierForDaysLeft } from './notifications/deadline-warnings.js';
@@ -79,8 +79,7 @@ export async function seedBefore(fixtureId) {
   // Persist the before result so the "after" step's forward-progression guard has a baseline.
   // Same write path as the scrape: ai_status, then the derived public bill_status.
   if (debug.finalStatus) {
-    await db.updateTable('bills').set({ ai_status: debug.finalStatus }).where('id', '=', billId).execute();
-    await recomputeDerivedStatus(billId);
+    await writeAiStatusAndDerive(billId, debug.finalStatus);
   }
 
   return {
@@ -125,8 +124,7 @@ export async function injectAfter(fixtureId, email) {
   const newStatus = debug.finalStatus ?? null;
 
   if (newStatus) {
-    await db.updateTable('bills').set({ ai_status: newStatus }).where('id', '=', bill.id).execute();
-    await recomputeDerivedStatus(bill.id);
+    await writeAiStatusAndDerive(bill.id, newStatus);
   }
 
   // Build the change line exactly as the scrape→notify path does, then send the email.

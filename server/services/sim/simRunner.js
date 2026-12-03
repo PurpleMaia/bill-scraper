@@ -16,7 +16,7 @@
 
 import { db } from '../../../db/kysely/client.js';
 import { classifyStatusWithLLM } from '../statusClassifierService.js';
-import { recomputeDerivedStatus } from '../derivedStatusService.js';
+import { writeAiStatusAndDerive } from '../derivedStatusService.js';
 import { isExplicitlyDeferred } from '../dead-bill.js';
 import { computeChange } from '../statusChange.js';
 import { buildBillLog, normalizeStance } from './simEngine.js';
@@ -131,18 +131,12 @@ export async function runSimDay(dateStr) {
       // are after all real session deadlines, spec §6).
       const newDead = engineDead || isExplicitlyDeferred(updates);
 
-      await db.updateTable('bills')
-        .set({
-          ai_status: newStatus,
-          dead: newDead,
-          committee_assignment: committee,
-          current_status_string: updates[0]?.statustext ?? null,
-          updated_at: new Date(),
-        })
-        .where('id', '=', row.id)
-        .execute();
-      // Public bill_status = ai_status + org consensus (same as the scrape path).
-      await recomputeDerivedStatus(row.id);
+      // ai_status + the derived public bill_status, atomically (same as the scrape path).
+      await writeAiStatusAndDerive(row.id, newStatus, {
+        dead: newDead,
+        committee_assignment: committee,
+        current_status_string: updates[0]?.statustext ?? null,
+      });
 
       const change = computeChange({
         billId: row.id,

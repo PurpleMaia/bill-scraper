@@ -24,6 +24,7 @@ import { sql } from 'kysely';
 import { db } from '../db/kysely/client.js';
 import { classifyStatus } from '../server/services/statusClassifier.js';
 import { deriveBillStatus } from '../server/services/derivedStatus.js';
+import { writeAiStatusAndDerive } from '../server/services/derivedStatusService.js';
 
 const apply = process.argv.includes('--apply');
 const yearArg = process.argv.find((a) => a.startsWith('--year='));
@@ -84,13 +85,8 @@ async function main() {
 
   let written = 0;
   for (const c of aiChanges) {
-    await db.transaction().execute(async (trx) => {
-      await trx.updateTable('bills').set({ ai_status: c.newAi }).where('id', '=', c.id).execute();
-      // Re-read org statuses inside the write so a concurrent org move isn't clobbered.
-      const fresh = await trx.selectFrom('org_bills').select('bill_status').where('bill_id', '=', c.id).execute();
-      const derived = deriveBillStatus(c.newAi, fresh.map((r) => r.bill_status).filter((s) => s != null));
-      await trx.updateTable('bills').set({ bill_status: derived, updated_at: new Date() }).where('id', '=', c.id).execute();
-    });
+    // Same locked, atomic write as the scrape; re-reads org statuses under the row lock.
+    await writeAiStatusAndDerive(c.id, c.newAi);
     written++;
   }
   console.log(`\nWrote ai_status (+ derived bill_status) for ${written} bill(s).`);
