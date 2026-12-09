@@ -35,3 +35,10 @@ test('parseBillListHtml skips rows without a bill link', () => {
 test('parseBillListHtml returns [] for empty / non-table html', () => {
   assert.deepEqual(parseBillListHtml('<html><body>nothing</body></html>'), []);
 });
+
+test('parseBillListHtml reads the Companion column', () => {
+  const bills = parseBillListHtml(fixture);
+  // First row has an empty Companion cell; the second lists SB707 (2026).
+  assert.deepEqual(bills[0].companions, []);
+  assert.deepEqual(bills[1].companions, [{ bill_number: 'SB707', year: 2026 }]);
+});

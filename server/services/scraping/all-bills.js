@@ -37,6 +37,7 @@ export function parseBillListHtml(html) {
     const currentStatus = $(element).find('td:nth-child(3)').text().trim().replace(/\n\s*/g, ' ');
     const introducers = $(element).find('td:nth-child(4)').text().trim();
     const committeeAssignment = $(element).find('td:nth-child(5)').text().trim();
+    const companions = parseCompanionLinks($, $(element).find('td:nth-child(6)'));
 
     bills.push({
       bill_url: billUrl,
@@ -47,10 +48,41 @@ export function parseBillListHtml(html) {
       current_status_string: currentStatus,
       committee_assignment: committeeAssignment,
       introducer: introducers,
+      companions,
     });
   }
 
   return bills;
+}
+
+/**
+ * Companion measures listed in a Capitol "Companion" cell/label: each link's
+ * billtype+billnumber (e.g. "SB707") and its own year= param. Falls back to the
+ * link text when the href lacks those params. Shape matches bills.companions
+ * (jsonb), which the tracker app reads to show a dead bill's live companion.
+ * @param {import('cheerio').CheerioAPI} $
+ * @param {import('cheerio').Cheerio<any>} $container
+ * @returns {Array<{ bill_number: string, year: number|null }>}
+ */
+export function parseCompanionLinks($, $container) {
+  const out = [];
+  $container.find('a[href]').each((_, a) => {
+    const href = $(a).attr('href') || '';
+    let params;
+    try {
+      params = new URL(href, 'https://www.capitol.hawaii.gov').searchParams;
+    } catch {
+      params = new URLSearchParams();
+    }
+    const type = params.get('billtype');
+    const num = params.get('billnumber');
+    const raw = type && num ? `${type}${num}` : $(a).text();
+    const billNumber = raw.toUpperCase().replace(/\b[HSC]D\d+\b/g, '').replace(/\s+/g, '');
+    if (!billNumber) return;
+    const year = Number(params.get('year'));
+    out.push({ bill_number: billNumber, year: Number.isFinite(year) && year > 0 ? year : null });
+  });
+  return out;
 }
 
 /**
@@ -225,6 +257,7 @@ export async function saveBills(bills) {
             current_status: bill.current_status,
             committee_assignment: bill.committee_assignment,
             introducer: bill.introducer,
+            companions: JSON.stringify(bill.companions ?? []),
             bill_title: bill.bill_title,
             bill_number: normalizeBillNumber(bill.bill_number) || null,
             updated_at: new Date(),
@@ -272,6 +305,7 @@ export async function saveBills(bills) {
               description: bill.description,
               committee_assignment: bill.committee_assignment || null,
               introducer: bill.introducer || null,
+              companions: JSON.stringify(bill.companions ?? []),
               food_related: isFoodRelated,
               archived: false,
               created_at: new Date(),
