@@ -8,6 +8,7 @@ import { classifyStatusWithLLM as classifyBillStatus } from '../statusClassifier
 import { writeAiStatusAndDerive } from '../derivedStatusService.js';
 import { parseVersionsAndReports, saveVersionsAndReports } from './versions-reports.js';
 import { replaceStatusUpdates } from './status-updates.js';
+import { parseCompanionLinks } from './all-bills.js';
 import { ScrapeSkipError, isUnusableBillPage } from './page-checks.js';
 import {
   getRandomUserAgent,
@@ -113,6 +114,7 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
       const billTitle = $('#MainContent_ListView1_measure_titleLabel_0').text().trim();
       const introducers = $('#MainContent_ListView1_introducerLabel_0').text().trim();
       const billNumber = $('#MainContent_LinkButtonMeasure').text().trim().split(' ')[0];
+      const companions = parseCompanionLinks($, $('#MainContent_ListView1_companionLabel_0'));
 
       // The Capitol answers a missing/archived measure with a 200 redirect to its
       // not-found page. Stop before any write: saving it would blank this bill's fields.
@@ -135,6 +137,7 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
             bill_title: billTitle,
             introducer: introducers,
             bill_number: billNumber,
+            companions: JSON.stringify(companions),
             updated_at: new Date(),
           }).returning('bills.id').executeTakeFirst();
         console.log('[INDIVIDUAL] New bill inserted with ID:', newBillId.id)
@@ -217,6 +220,7 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
         description: description,
         committee_assignment: committeeAssignment,
         introducer: introducers,
+        companions: JSON.stringify(companions),
         updated_at: new Date(),
       };
       // Reclassify when: this is a brand-new bill, the raw status text changed since last run, OR
