@@ -71,7 +71,7 @@ export function databaseHost() {
   }
 }
 
-/** Whether migration 000042 (bills.companions) is applied. */
+/** Whether migration 000044 (bills.companions) is applied. */
 export async function hasCompanionsColumn(db) {
   const { rows } = await sql`
     select 1 from information_schema.columns
