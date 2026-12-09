@@ -15,7 +15,7 @@
  *   npm run backfill:companions -- --years=2026          # dry run, one session
  *   npm run backfill:companions -- --apply               # write
  *
- * Needs migration 000044 (bill-tracker) applied: it adds the bills.companions column.
+ * Needs migration 000043 (bill-tracker) applied: it adds the bills.companions column.
  * Runs against whatever DATABASE_URL points at — check the host it prints before --apply.
  * Set DB_POOL_MAX low (e.g. 4) on a shared server.
  */
@@ -31,7 +31,7 @@ async function main() {
   console.log(`${apply ? 'APPLY' : 'DRY RUN'} — years ${years.join(', ')} — database ${databaseHost()}\n`);
 
   if (!(await hasCompanionsColumn(db))) {
-    console.error('bills.companions does not exist in this database. Apply bill-tracker migration 000044 first (pnpm migrate:up in bill-tracker).');
+    console.error('bills.companions does not exist in this database. Apply bill-tracker migration 000043 first (pnpm migrate:up in bill-tracker).');
     process.exitCode = 1;
     return;
   }

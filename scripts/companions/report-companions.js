@@ -17,7 +17,7 @@ const norm = (n) => (n ?? '').toUpperCase().replace(/\b[HSC]D\d+\b/g, '').replac
 async function main() {
   console.log(`REPORT (read-only) — years ${years.join(', ')} — database ${databaseHost()}\n`);
   if (!(await hasCompanionsColumn(db))) {
-    console.error('bills.companions does not exist in this database. Apply bill-tracker migration 000044 first.');
+    console.error('bills.companions does not exist in this database. Apply bill-tracker migration 000043 first.');
     process.exitCode = 1;
     return;
   }
