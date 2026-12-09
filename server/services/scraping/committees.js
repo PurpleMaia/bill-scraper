@@ -118,29 +118,111 @@ export function diffChairs(activeRows, scrapedPairs) {
   return { toRetire, toInsert };
 }
 
+// The page IGNORES a `?year=` query param. The session year is chosen with an
+// ASP.NET postback on this dropdown. Once the Capitol posts the next
+// legislature (~Dec), a plain GET returns NEXT session's committees, so seeding
+// a past/current-but-superseded year needs the postback.
+export const YEAR_DROPDOWN_NAME = 'ctl00$MainContent$DropDownListYear';
+
+/**
+ * Read the page's session-year dropdown. Pure (no network).
+ * @param {string} html
+ * @returns {{ selected: string|null, years: string[] }}
+ */
+export function readYearDropdown(html) {
+  const $ = cheerio.load(html);
+  const options = $(`select[name="${YEAR_DROPDOWN_NAME}"] option`);
+  const years = options.map((_, o) => $(o).attr('value')).get().filter(Boolean);
+  const selected = options.filter('[selected]').first().attr('value') || null;
+  return { selected, years };
+}
+
+/**
+ * Build the form body that switches the committees page to `year`: every
+ * hidden field (__VIEWSTATE, __EVENTVALIDATION, chamber filter, ...) from the
+ * GET, plus the dropdown as the postback target. Pure (no network).
+ * Throws if the dropdown doesn't offer `year`, rather than posting a value
+ * __EVENTVALIDATION would reject.
+ * @param {string} html  The page HTML from a plain GET.
+ * @param {number|string} year
+ * @returns {URLSearchParams}
+ */
+export function buildYearPostback(html, year) {
+  const wanted = String(year);
+  const { years } = readYearDropdown(html);
+  if (!years.includes(wanted)) {
+    throw new Error(
+      `Year ${wanted} is not offered by the committees page (available: ${years.join(', ') || 'none'})`
+    );
+  }
+
+  const $ = cheerio.load(html);
+  const form = new URLSearchParams();
+  $('input[type="hidden"][name]').each((_, el) => {
+    form.set($(el).attr('name'), $(el).attr('value') || '');
+  });
+  form.set('__EVENTTARGET', YEAR_DROPDOWN_NAME);
+  form.set('__EVENTARGUMENT', '');
+  form.set(YEAR_DROPDOWN_NAME, wanted);
+  return form;
+}
+
+/**
+ * Fetch the committees page HTML, for `year` if given (via postback).
+ * Verifies the returned page is actually showing `year` — never silently
+ * hands back a different session's committees.
+ * @param {number|string|undefined} year
+ * @returns {Promise<string>}
+ */
+async function fetchCommitteesHtml(year) {
+  const headers = {
+    'User-Agent': getRandomUserAgent(),
+    Accept: 'text/html',
+    Referer: 'https://data.capitol.hawaii.gov',
+  };
+  const opts = { headers, timeout: MAIN_LIST_TIMEOUT, maxRedirects: 5 };
+
+  const page = await axios.get(COMMITTEES_URL, opts);
+  if (!year) return page.data;
+
+  const wanted = String(year);
+  if (readYearDropdown(page.data).selected === wanted) return page.data;
+
+  // ASP.NET session cookie must accompany the postback with its viewstate.
+  const cookie = (page.headers['set-cookie'] || []).map((c) => c.split(';')[0]).join('; ');
+  const form = buildYearPostback(page.data, wanted);
+  const posted = await axios.post(COMMITTEES_URL, form.toString(), {
+    ...opts,
+    headers: {
+      ...headers,
+      'Content-Type': 'application/x-www-form-urlencoded',
+      ...(cookie ? { Cookie: cookie } : {}),
+    },
+  });
+
+  const shown = readYearDropdown(posted.data).selected;
+  if (shown !== wanted) {
+    throw new Error(`Asked the committees page for ${wanted} but it returned ${shown ?? 'an unknown year'}`);
+  }
+  return posted.data;
+}
+
 /**
  * Fetch the committees page with retry, then parse it.
+ * @param {{ year?: number|string }} [options]  Session year; omitted = whatever
+ *   the Capitol currently shows (which flips to the next session ~Dec).
  * @returns {Promise<{ committees: object[], failures: object[] }>}
  */
-export async function scrapeCommittees() {
+export async function scrapeCommittees({ year } = {}) {
   let lastError;
 
   for (let attempt = 1; attempt <= MAIN_LIST_MAX_RETRIES; attempt++) {
     try {
-      console.log(`[COMMITTEES] Scraping committees page (attempt ${attempt}/${MAIN_LIST_MAX_RETRIES})...`);
+      console.log(`[COMMITTEES] Scraping committees page${year ? ` for ${year}` : ''} (attempt ${attempt}/${MAIN_LIST_MAX_RETRIES})...`);
       await delay(attempt === 1 ? 1000 : MAIN_LIST_RETRY_DELAY);
 
-      const response = await axios.get(COMMITTEES_URL, {
-        headers: {
-          'User-Agent': getRandomUserAgent(),
-          Accept: 'text/html',
-          Referer: 'https://data.capitol.hawaii.gov',
-        },
-        timeout: MAIN_LIST_TIMEOUT,
-        maxRedirects: 5,
-      });
-
-      const result = parseCommitteeList(response.data);
+      const html = await fetchCommitteesHtml(year);
+      const result = parseCommitteeList(html);
       console.log(`[COMMITTEES] Parsed ${result.committees.length} committees (${result.failures.length} parse failures)`);
       return result;
     } catch (error) {

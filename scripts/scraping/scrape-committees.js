@@ -9,6 +9,12 @@
  *
  * Run: npm run seed:committees   (or: node scripts/scraping/scrape-committees.js)
  *
+ * --year=N  Seed session year N instead of whatever the Capitol currently
+ *           shows. Needed from ~December, when the site flips to the NEXT
+ *           legislature: e.g. `npm run seed:committees -- --year=2026`.
+ *           The run makes year N the ACTIVE set — committees/chairs not in it
+ *           are deactivated/retired (history kept), like any other run.
+ *
  * NOTE: chairs link to existing `legislators` rows, so seed those FIRST:
  *   node scripts/scraping/scrape-legislators.js
  * Chairs with no matching legislator row are reported and skipped; the
@@ -19,10 +25,22 @@ import {
   saveCommittees,
 } from '../../server/services/scraping/committees.js';
 
+function parseYearArg(argv) {
+  const arg = argv.find((a) => a.startsWith('--year'));
+  if (!arg) return undefined;
+  const value = arg.split('=')[1];
+  if (!/^\d{4}$/.test(value || '')) {
+    console.error(`Invalid ${arg} — use --year=YYYY (e.g. --year=2026)`);
+    process.exit(1);
+  }
+  return Number(value);
+}
+
 (async () => {
   try {
-    console.log('Scraping committees...');
-    const scraped = await scrapeCommittees();
+    const year = parseYearArg(process.argv.slice(2));
+    console.log(`Scraping committees${year ? ` for ${year}` : ' (current year shown on the Capitol site)'}...`);
+    const scraped = await scrapeCommittees({ year });
     const summary = await saveCommittees(scraped);
 
     console.log('\n--- Summary ---');

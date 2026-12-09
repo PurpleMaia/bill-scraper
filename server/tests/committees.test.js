@@ -3,7 +3,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, join } from 'node:path';
-import { parseCommitteeList, diffChairs } from '../services/scraping/committees.js';
+import {
+  parseCommitteeList,
+  diffChairs,
+  readYearDropdown,
+  buildYearPostback,
+  YEAR_DROPDOWN_NAME,
+} from '../services/scraping/committees.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const fixture = readFileSync(
@@ -197,4 +203,37 @@ test('diffChairs: a returning chair is inserted (retired rows are not "active")'
     toRetire: [],
     toInsert: [{ legislator_id: 'L1', role: 'chair' }],
   });
+});
+
+// --- Year selection (--year=N) -------------------------------------------
+// The page ignores `?year=`; the session year is chosen with an ASP.NET
+// postback on the year dropdown. Once a new legislature is posted (~Dec), the
+// default GET returns NEXT session's committees, so past years need this.
+
+test('readYearDropdown: reports the selected year and every offered year', () => {
+  const { selected, years } = readYearDropdown(fixture);
+  assert.equal(selected, '2026');
+  assert.ok(years.includes('2026'));
+  assert.ok(years.includes('2025'));
+});
+
+test('readYearDropdown: a page with no year dropdown yields null / []', () => {
+  assert.deepEqual(readYearDropdown('<html><body></body></html>'), { selected: null, years: [] });
+});
+
+test('buildYearPostback: carries ASP.NET state and targets the year dropdown', () => {
+  const form = buildYearPostback(fixture, 2025);
+  assert.equal(form.get('__EVENTTARGET'), YEAR_DROPDOWN_NAME);
+  assert.equal(form.get('__EVENTARGUMENT'), '');
+  assert.equal(form.get(YEAR_DROPDOWN_NAME), '2025');
+  // Without these the server rejects the postback or ignores the selection.
+  assert.ok(form.get('__VIEWSTATE').length > 0);
+  assert.ok(form.get('__EVENTVALIDATION').length > 0);
+  assert.ok(form.get('__VIEWSTATEGENERATOR').length > 0);
+  // Chamber filter is preserved so we still get both chambers.
+  assert.equal(form.get('ctl00$MainContent$HiddenFieldChamber'), 'all');
+});
+
+test('buildYearPostback: refuses a year the dropdown does not offer', () => {
+  assert.throws(() => buildYearPostback(fixture, 1999), /1999.*not offered/);
 });
