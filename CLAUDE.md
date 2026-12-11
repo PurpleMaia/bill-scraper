@@ -29,6 +29,12 @@ notifications (status digests + deadline warnings).
   and parses **without any DB writes or emails**, and test-fetches sample individual pages — use it
   to confirm the scrape works before a real run. **This is the script to run when the Capitol site
   is down on their end.**
+  `--no-notify` (`npm run scrape:recover -- --no-notify`) does a real run but skips follower emails
+  (status digests + deadline warnings) — use it to backfill a DB that is far behind.
+- **Session archive URL switch:** after a session ends (~Dec 1) the Capitol moves measures to
+  `/session/archives/measure_indiv_Archives.aspx` and the bill list links there. `saveBills` matches
+  existing rows by exact `bill_url`, so run `node scripts/archive-bill-urls.js --year=N` (dry run;
+  `--apply` to write) on each DB **before** the next scrape, or every bill of that year is duplicated.
 - **Deploy:** push-to-deploy via Dokku. `dev` branch → sandbox, `main` → production
   (`.github/workflows/`).
 

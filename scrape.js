@@ -18,9 +18,10 @@
  * deadline warnings — runs through the exact same service functions the deployed
  * cron uses, so the outcome is identical.
  *
- * Takes no arguments: current year, House + Senate, full parity with cron-scrape.js.
+ * Current year, House + Senate, full parity with cron-scrape.js.
  * Intended to be driven by a LOCAL cron. Requires DATABASE_URL, OPENAI_API_KEY,
- * RESEND_API_KEY etc. in the local .env — this DOES send real notification emails.
+ * RESEND_API_KEY etc. in the local .env — this DOES send real notification emails
+ * unless run with --no-notify (see server/services/scraping/recovery-flags.js).
  */
 import axios from 'axios';
 import { chromium } from 'playwright';
@@ -34,6 +35,9 @@ import { withRunLock, SCRAPE_LOCK } from './db/kysely/run-lock.js';
 import { scrapeEachChamber, summarizeChambers } from './server/services/scraping/chambers.js';
 import { sendStatusChangeNotifications } from './server/services/notificationService.js';
 import { checkApproachingDeadlines, sendDeadlineWarnings } from './server/services/notifications/deadline-warnings.js';
+import { parseRecoveryFlags } from './server/services/scraping/recovery-flags.js';
+
+const FLAGS = parseRecoveryFlags(process.argv);
 
 /**
  * Fetch the report HTML with a real browser. Drop-in for scrapeBills's default
@@ -82,9 +86,7 @@ async function scrapeChamber(label, url, signal) {
 
 // How many individual bills to test-fetch per chamber in a dry run. Fetching all
 // ~3000 would hammer the host; a sample is enough to confirm the URL resolves.
-const DRY_RUN_INDIVIDUAL_LIMIT = Number(
-  process.argv.slice(2).find((a) => a.startsWith('--individual-limit='))?.split('=')[1] ?? 5
-);
+const DRY_RUN_INDIVIDUAL_LIMIT = FLAGS.individualLimit;
 
 /**
  * Fetch one individual bill page the SAME way individual-bill.js does — derive
@@ -271,6 +273,13 @@ async function runPipeline(signal) {
     );
   }
 
+  // --no-notify: backfilling a DB that is far behind would otherwise email users
+  // a backlog of months-old changes. Ops alerts above still go out.
+  if (!FLAGS.notify) {
+    console.log(`[MAIN] --no-notify: skipping follower notifications (${statusChanges?.length ?? 0} change(s)) and deadline warnings`);
+    return { allFailed, statsRecorded };
+  }
+
   // Notify followers of any bill status / dead changes detected this run.
   // Merge changes collected across both chambers. Wrapped so a notification
   // failure never fails the scrape.
@@ -311,7 +320,7 @@ async function runPipeline(signal) {
   return { allFailed, statsRecorded };
 }
 
-const DRY_RUN = process.argv.slice(2).includes('--dry-run');
+const DRY_RUN = FLAGS.dryRun;
 
 if (DRY_RUN) {
   // Scrape-only: no DB writes, no emails. Exit 0 if both chambers parsed bills.

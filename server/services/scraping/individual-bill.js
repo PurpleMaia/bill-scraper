@@ -9,7 +9,7 @@ import { writeAiStatusAndDerive } from '../derivedStatusService.js';
 import { parseVersionsAndReports, saveVersionsAndReports } from './versions-reports.js';
 import { replaceStatusUpdates } from './status-updates.js';
 import { parseCompanionLinks } from './all-bills.js';
-import { ScrapeSkipError, isUnusableBillPage } from './page-checks.js';
+import { ScrapeSkipError, isUnusableBillPage, shouldSkipArchived } from './page-checks.js';
 import {
   getRandomUserAgent,
   delay,
@@ -39,8 +39,8 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
       .where('bill_url', '=', billClassifier)
       .executeTakeFirst();
 
-    if (result?.archived) {
-      throw new ScrapeSkipError('BILL_ARCHIVED', `Bill ${result.id} is archived; the Capitol no longer serves its page`);
+    if (result && shouldSkipArchived({ archived: result.archived, url: billClassifier })) {
+      throw new ScrapeSkipError('BILL_ARCHIVED', `Bill ${result.id} is archived and its stored URL is not the archive form`);
     }
 
     // if no result, the bill url is new and not in db yet
@@ -68,10 +68,10 @@ export async function scrapeIndividual(billClassifier, statusChanges = null, isN
     if (!result) {
       throw new ScrapeSkipError('BILL_UNKNOWN', `No bill with id ${billID}`);
     }
-    // Archived sessions are no longer served by data.capitol.hawaii.gov, so there is
-    // nothing to scrape; fetching would return the not-found page.
-    if (result.archived) {
-      throw new ScrapeSkipError('BILL_ARCHIVED', `Bill ${billID} is archived; the Capitol no longer serves its page`);
+    // Archived bills are only served at the archive path; skip those still stored with the
+    // live URL (fetching would return the not-found page). See shouldSkipArchived.
+    if (shouldSkipArchived({ archived: result.archived, url: result.bill_url })) {
+      throw new ScrapeSkipError('BILL_ARCHIVED', `Bill ${billID} is archived and its stored URL is not the archive form`);
     }
 
     url = result.bill_url
